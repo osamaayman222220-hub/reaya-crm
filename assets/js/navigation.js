@@ -5,7 +5,10 @@
 import { CRM_CONFIG } from './config.js';
 
 export const NAV_ITEMS = [
-  { key: 'providers', label: 'المقدّمون بالمحافظة', icon: '🗺️' },
+  { key: 'nursing', label: 'التمريض', icon: '🩺' },
+  { key: 'physio', label: 'العلاج الطبيعي', icon: '🦵' },
+  { key: 'providers', label: 'كل المقدّمين بالمحافظة', icon: '🗺️' },
+  { key: 'patients', label: 'المرضى', icon: '🧑‍🤝‍🧑' },
   { key: 'documents', label: 'المستندات المعلقة', icon: '📄' },
   { key: 'coverage', label: 'الطلبات والتغطية', icon: '📈' },
   { key: 'availability', label: 'التوفر', icon: '🗓️' },
@@ -26,6 +29,7 @@ export function renderNavigation(activePageKey, pageTitle) {
           <small>دليل مقدمي الخدمة حسب المحافظة</small>
         </div>
       </div>
+      <div class="pinned-block" id="pinned-govs"></div>
       <nav class="crm-nav">
         ${NAV_ITEMS.map((item) => `
           <a class="crm-nav-item ${activePageKey === item.key ? 'active' : ''}" href="#view=${item.key}" data-view="${item.key}">

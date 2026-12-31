@@ -14,8 +14,8 @@ import {
   DOC_REVIEW_LABELS,
 } from './config.js';
 import {
-  loadAll, loadAudit, logAudit, updateNurse, updatePhysio, updateProfile,
-  reviewNurseDoc, reviewPhysioDoc, downloadCsv,
+  loadAll, loadAudit, loadPatients, loadSetting, saveSetting, logAudit,
+  updateNurse, updatePhysio, updateProfile, reviewNurseDoc, reviewPhysioDoc, downloadCsv,
 } from './data.js';
 
 const UNASSIGNED_KEY = '__unassigned__';
@@ -35,7 +35,10 @@ const GENDER_LABELS = {
 };
 
 const VIEWS = [
+  { key: 'nursing', label: 'التمريض', icon: '🩺' },
+  { key: 'physio', label: 'العلاج الطبيعي', icon: '🦵' },
   { key: 'providers', label: 'المقدّمون', icon: '🗺️' },
+  { key: 'patients', label: 'المرضى', icon: '🧑‍🤝‍🧑' },
   { key: 'documents', label: 'المستندات المعلقة', icon: '📄' },
   { key: 'coverage', label: 'الطلبات والتغطية', icon: '📈' },
   { key: 'availability', label: 'التوفر', icon: '🗓️' },
@@ -285,7 +288,7 @@ export async function mountProvidersPage(ctx) {
   const supabase = getSupabaseClient();
   const actor = { id: ctx.admin?.id, full_name: ctx.profile?.full_name, email: ctx.profile?.email };
   const state = {
-    data: null, providers: [], groups: [], audit: [],
+    data: null, providers: [], groups: [], audit: [], patients: [], pinned: [],
     selectedKey: null, section: 'all', query: '', view: 'providers',
     filters: { status: '', city: '', priceMin: '', priceMax: '', expMin: '', activeOnly: false },
   };
@@ -303,6 +306,7 @@ export async function mountProvidersPage(ctx) {
     state.view = view;
     navEl?.querySelectorAll('[data-view]').forEach((item) => item.classList.toggle('active', item.dataset.view === view));
     document.querySelectorAll('[data-only="providers"]').forEach((el) => { el.hidden = view !== 'providers'; });
+    document.querySelectorAll('[data-only="search"]').forEach((el) => { el.hidden = view === 'audit' || view === 'documents' || view === 'coverage' || view === 'availability' || view === 'quality' || view === 'patients'; });
     render();
   }
 
@@ -470,6 +474,101 @@ export async function mountProvidersPage(ctx) {
         'المقدم': provider.name, 'الدور': provider.role === 'physiotherapist' ? 'علاج طبيعي' : 'تمريض',
         'المحافظة': provider.governorate || '', 'المدينة': provider.city || '', 'المستند': doc.label,
         'الحالة': 'قيد المراجعة', 'تاريخ الرفع': doc.createdAt || '',
+      })));
+    });
+  }
+
+  function renderRoleView(role) {
+    const label = role === 'physiotherapist' ? 'العلاج الطبيعي' : 'التمريض';
+    const list = state.providers.filter((p) => p.role === role);
+    const duplicates = duplicatePhones(state.providers);
+    const byGov = new Map();
+    for (const provider of list) {
+      const key = provider.govKey || UNASSIGNED_KEY;
+      if (!byGov.has(key)) byGov.set(key, { name: provider.govKey ? govDisplayName(provider.governorate) : 'بدون محافظة', providers: [] });
+      byGov.get(key).providers.push(provider);
+    }
+    const groups = [...byGov.values()].sort((a, b) => b.providers.length - a.providers.length);
+    const approved = list.filter((p) => p.statusKey === 'approved').length;
+    const active = list.filter((p) => p.providerActive !== false).length;
+    const males = list.filter((p) => p.gender === 'male').length;
+    const females = list.filter((p) => p.gender === 'female').length;
+    const unknown = list.filter((p) => p.role === 'nurse' && !p.gender).length;
+
+    viewEl.innerHTML = `
+      <div class="crm-card mb-16">
+        <div class="flex-gap" style="justify-content:space-between">
+          <div>
+            <h3 class="crm-card-title" style="margin:0">${escapeHtml(label)} — كل المحافظات</h3>
+            <div class="text-muted" style="font-size:13px">
+              ${formatNumber(list.length)} مقدم · ${formatNumber(active)} مفعّل · ${formatNumber(approved)} معتمد
+              ${role === 'nurse' ? ` · ${formatNumber(males)} ذكر · ${formatNumber(females)} أنثى · ${formatNumber(unknown)} جنس غير مسجل` : ''}
+            </div>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline" id="export-role">⬇️ تصدير Excel</button>
+        </div>
+      </div>
+      ${groups.map((group) => `
+        <div class="search-group">
+          <div class="search-group-head">
+            <h3>${escapeHtml(group.name)}</h3>
+            <span class="crm-pill">${formatNumber(group.providers.length)}</span>
+          </div>
+          <div class="provider-grid">${group.providers.map((p) => renderProviderCard(p, duplicates)).join('')}</div>
+        </div>`).join('') || '<div class="crm-card"><div class="crm-empty">مفيش حد في القسم ده.</div></div>'}`;
+
+    viewEl.querySelectorAll('[data-edit]').forEach((btn) => btn.addEventListener('click', () => openEdit(btn.dataset.edit)));
+    document.getElementById('export-role')?.addEventListener('click', () => exportProviders(list, role));
+  }
+
+  function renderPatientsView() {
+    const rows = state.patients.filter((p) => {
+      if (!state.query.trim()) return true;
+      const q = state.query.trim().toLowerCase();
+      return [p.full_name, p.phone, p.city, p.governorate].filter(Boolean).join(' ').toLowerCase().includes(q);
+    });
+    const byGov = new Map();
+    for (const patient of state.patients) {
+      const key = govKey(patient.governorate) || UNASSIGNED_KEY;
+      byGov.set(key, (byGov.get(key) || 0) + 1);
+    }
+
+    viewEl.innerHTML = `
+      <div class="crm-card mb-16">
+        <div class="flex-gap" style="justify-content:space-between">
+          <div>
+            <h3 class="crm-card-title" style="margin:0">المرضى</h3>
+            <div class="text-muted" style="font-size:13px">${formatNumber(state.patients.length)} حساب مريض على المنصة · ${formatNumber(byGov.size)} محافظة</div>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline" id="export-patients">⬇️ تصدير Excel</button>
+        </div>
+        <div class="flex-gap" style="margin-top:10px">
+          ${[...byGov.entries()].map(([key, n]) => `<span class="crm-pill">${escapeHtml(key === UNASSIGNED_KEY ? 'بدون محافظة' : govDisplayName(key))}: ${formatNumber(n)}</span>`).join('')}
+        </div>
+      </div>
+      <div class="crm-card">
+        <div class="crm-table-wrap">
+          <table class="crm-table">
+            <thead><tr><th>الاسم</th><th>الهاتف</th><th>المحافظة</th><th>المدينة</th><th>الحساب</th><th>انضم</th></tr></thead>
+            <tbody>
+              ${rows.length ? rows.map((p) => `<tr>
+                <td><strong>${escapeHtml(p.full_name || '(بدون اسم)')}</strong></td>
+                <td dir="ltr">${escapeHtml(p.phone || '—')}</td>
+                <td>${escapeHtml(p.governorate || '—')}</td>
+                <td>${escapeHtml(p.city || '—')}</td>
+                <td>${p.suspended_at ? '<span class="status-pill status-suspended">موقوف</span>' : (p.is_active === false ? '<span class="status-pill status-suspended">غير مفعّل</span>' : '<span class="status-pill status-approved">مفعّل</span>')}</td>
+                <td>${escapeHtml(formatDate(p.created_at))}</td>
+              </tr>`).join('') : '<tr><td colspan="6" class="crm-empty">مفيش مرضى مطابقين.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+
+    document.getElementById('export-patients')?.addEventListener('click', () => {
+      downloadCsv('reaya-patients.csv', rows.map((p) => ({
+        'الاسم': p.full_name || '', 'الهاتف': p.phone || '', 'المحافظة': p.governorate || '',
+        'المدينة': p.city || '', 'الحالة': p.suspended_at ? 'موقوف' : (p.is_active === false ? 'غير مفعّل' : 'مفعّل'),
+        'انضم': p.created_at || '',
       })));
     });
   }
@@ -802,9 +901,74 @@ export async function mountProvidersPage(ctx) {
     })));
   }
 
+  function renderPinned() {
+    const host = document.getElementById('pinned-govs');
+    if (!host) return;
+    const items = state.pinned.length ? state.pinned : state.groups.filter((g) => g.key !== UNASSIGNED_KEY).map((g) => g.name);
+    host.innerHTML = `
+      <div class="pinned-head">
+        <span>المحافظات المستهدفة</span>
+        <button type="button" class="btn btn-sm btn-ghost" id="edit-pinned" title="تعديل">✎</button>
+      </div>
+      <div class="pinned-list">
+        ${items.map((name) => {
+          const group = state.groups.find((g) => govKey(g.name) === govKey(name));
+          return `<button type="button" class="pinned-item" data-pin="${escapeHtml(name)}">
+            <span>${escapeHtml(name)}</span><span class="pinned-count">${formatNumber(group ? group.counts.all : 0)}</span>
+          </button>`;
+        }).join('')}
+      </div>`;
+    host.querySelectorAll('[data-pin]').forEach((btn) => btn.addEventListener('click', () => {
+      const group = state.groups.find((g) => govKey(g.name) === govKey(btn.dataset.pin));
+      if (group) { state.selectedKey = group.key; setHashKey(group.key); }
+      setView('providers');
+    }));
+    document.getElementById('edit-pinned')?.addEventListener('click', openPinnedEditor);
+  }
+
+  function openPinnedEditor() {
+    const current = (state.pinned.length ? state.pinned : state.groups.map((g) => g.name)).filter((n) => n && n !== 'بدون محافظة');
+    const options = [...new Set([...CANONICAL_GOVERNORATES, ...state.groups.map((g) => g.name).filter((n) => n !== 'بدون محافظة')])];
+    const overlay = document.createElement('div');
+    overlay.className = 'crm-modal';
+    overlay.innerHTML = `
+      <div class="crm-modal-card">
+        <div class="flex-gap" style="justify-content:space-between;margin-bottom:12px">
+          <h3 class="crm-card-title" style="margin:0">المحافظات المستهدفة</h3>
+          <button type="button" class="btn btn-sm btn-ghost" data-close>✕</button>
+        </div>
+        <p class="text-muted" style="font-size:13px;margin:0 0 12px">اختار المحافظات اللي عايزها مثبتة فوق في القايمة. الاختيار بيتحفظ في قاعدة البيانات.</p>
+        <div class="pin-options">
+          ${options.map((name) => `<label class="pin-option"><input type="checkbox" value="${escapeHtml(name)}" ${current.some((c) => govKey(c) === govKey(name)) ? 'checked' : ''} /> ${escapeHtml(name)}</label>`).join('')}
+        </div>
+        <div class="flex-gap" style="justify-content:flex-end;margin-top:14px">
+          <button type="button" class="btn btn-outline" data-close>إلغاء</button>
+          <button type="button" class="btn btn-primary" id="save-pinned">حفظ</button>
+        </div>
+      </div>`;
+    document.body.appendChild(overlay);
+    overlay.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => overlay.remove()));
+    overlay.querySelector('#save-pinned').addEventListener('click', async () => {
+      const chosen = [...overlay.querySelectorAll('input[type=checkbox]:checked')].map((i) => i.value);
+      try {
+        await saveSetting(supabase, 'pinned_governorates', chosen, actor.id);
+        await logAudit(supabase, actor, { action: 'settings.pinned_governorates', entity: 'crm_settings', entityId: null, entityLabel: 'المحافظات المستهدفة', details: { pinned: chosen } });
+        state.pinned = chosen;
+        overlay.remove();
+        renderPinned();
+        showToast('اتحفظت المحافظات المستهدفة', 'success');
+      } catch (err) {
+        showToast(`تعذر الحفظ: ${err.message || err}`, 'error');
+      }
+    });
+  }
+
   function render() {
     if (!state.data) return;
     if (state.view === 'providers') renderProvidersView();
+    else if (state.view === 'nursing') renderRoleView('nurse');
+    else if (state.view === 'physio') renderRoleView('physiotherapist');
+    else if (state.view === 'patients') renderPatientsView();
     else if (state.view === 'documents') renderDocumentsView();
     else if (state.view === 'coverage') renderCoverageView();
     else if (state.view === 'availability') renderAvailabilityView();
@@ -816,6 +980,8 @@ export async function mountProvidersPage(ctx) {
     if (viewEl) viewEl.innerHTML = '<div class="crm-loading">جاري التحميل...</div>';
     try {
       state.data = await loadAll(supabase);
+      try { state.patients = await loadPatients(supabase); } catch { state.patients = []; }
+      try { state.pinned = (await loadSetting(supabase, 'pinned_governorates', [])) || []; } catch { state.pinned = []; }
       state.providers = buildProviders(state.data);
       state.groups = groupProviders(state.providers);
       try { state.audit = await loadAudit(supabase); } catch { state.audit = []; }
@@ -829,6 +995,7 @@ export async function mountProvidersPage(ctx) {
       const assignedCount = state.groups.filter((g) => g.key !== UNASSIGNED_KEY).length;
       if (subEl) subEl.textContent = `${formatNumber(assignedCount)} محافظة فيها مقدمي خدمة · ${formatNumber(state.providers.length)} مقدم خدمة إجمالاً`;
       if (updatedEl) updatedEl.textContent = `آخر تحديث ${new Date().toLocaleTimeString('ar-EG-u-nu-latn', { hour: '2-digit', minute: '2-digit' })}`;
+      renderPinned();
       render();
     } catch (err) {
       if (viewEl) viewEl.innerHTML = `<div class="crm-empty text-danger">تعذر تحميل البيانات: ${escapeHtml(err.message || String(err))}</div>`;

@@ -237,3 +237,18 @@
   overflow-y: auto;
   box-shadow: 0 12px 40px rgba(15, 23, 42, 0.3);
 }
+
+/* --- Pinned governorates in the sidebar --------------------------------- */
+.pinned-block { margin-top: 14px; }
+.pinned-head { display: flex; align-items: center; justify-content: space-between; font-size: 11px; letter-spacing: 0.02em; color: #94a3b8; padding: 0 6px 6px; }
+.pinned-head .btn { color: #94a3b8; padding: 0 6px; }
+.pinned-list { display: flex; flex-direction: column; gap: 4px; }
+.pinned-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.08);
+  background: rgba(255,255,255,0.04); color: #e2e8f0; font-family: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.pinned-item:hover { background: var(--primary); color: #fff; border-color: var(--primary); }
+.pinned-count { background: rgba(255,255,255,0.14); border-radius: 999px; padding: 1px 8px; font-size: 11px; }
+.pin-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; max-height: 320px; overflow-y: auto; }
+.pin-option { display: flex; align-items: center; gap: 6px; font-size: 13px; }

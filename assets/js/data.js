@@ -59,6 +59,32 @@ export async function loadAll(supabase) {
   };
 }
 
+export async function loadPatients(supabase) {
+  const res = await supabase.from('profiles')
+    .select('id, full_name, phone, email, governorate, city, is_active, suspended_at, created_at')
+    .eq('role', 'patient')
+    .order('created_at', { ascending: false })
+    .limit(2000);
+  if (res.error) throw res.error;
+  return res.data || [];
+}
+
+export async function loadSetting(supabase, key, fallback = null) {
+  const res = await supabase.from('crm_settings').select('value').eq('key', key).maybeSingle();
+  if (res.error) return fallback;
+  return res.data ? res.data.value : fallback;
+}
+
+export async function saveSetting(supabase, key, value, actorId) {
+  const { error } = await supabase.from('crm_settings').upsert({
+    key,
+    value,
+    updated_by: actorId || null,
+    updated_at: new Date().toISOString(),
+  });
+  if (error) throw error;
+}
+
 export async function loadAudit(supabase, limit = 200) {
   const res = await supabase.from(TABLES.audit)
     .select('id, actor_id, actor_name, action, entity, entity_id, entity_label, details, created_at')
