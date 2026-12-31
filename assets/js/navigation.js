@@ -5,7 +5,12 @@
 import { CRM_CONFIG } from './config.js';
 
 export const NAV_ITEMS = [
-  { key: 'providers', href: './providers.html', label: 'المحافظات والمقدمون', icon: '🗺️' },
+  { key: 'providers', label: 'المقدّمون بالمحافظة', icon: '🗺️' },
+  { key: 'documents', label: 'المستندات المعلقة', icon: '📄' },
+  { key: 'coverage', label: 'الطلبات والتغطية', icon: '📈' },
+  { key: 'availability', label: 'التوفر', icon: '🗓️' },
+  { key: 'quality', label: 'جودة البيانات', icon: '⚠️' },
+  { key: 'audit', label: 'سجل التغييرات', icon: '🧾' },
 ];
 
 export function renderNavigation(activePageKey, pageTitle) {
@@ -23,7 +28,7 @@ export function renderNavigation(activePageKey, pageTitle) {
       </div>
       <nav class="crm-nav">
         ${NAV_ITEMS.map((item) => `
-          <a class="crm-nav-item ${activePageKey === item.key ? 'active' : ''}" href="${item.href}">
+          <a class="crm-nav-item ${activePageKey === item.key ? 'active' : ''}" href="#view=${item.key}" data-view="${item.key}">
             <span>${item.icon}</span>
             <span>${item.label}</span>
           </a>
@@ -54,6 +59,7 @@ export function renderNavigation(activePageKey, pageTitle) {
       </div>
       <div class="crm-topbar-end">
         <span class="crm-pill" id="last-updated">—</span>
+        <button type="button" class="btn btn-sm btn-outline" id="export-all">⬇️ تصدير كل المقدمين</button>
         <button type="button" class="btn btn-sm btn-outline" id="btn-refresh">🔄 تحديث البيانات</button>
       </div>
     `;
