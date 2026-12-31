@@ -248,7 +248,7 @@ export async function loadPlatformContact(platformUrl) {
 }
 
 /** إعدادات المنصة اللي بنستخدمها هنا (أرقام الدفع ونطاق الخدمة). */
-export async function loadPlatformSettings(supabase, keys = ['payment_methods', 'service_coverage']) {
+export async function loadPlatformSettings(supabase, keys = ['payment_methods', 'service_coverage', 'commission_rate', 'platform_commission']) {
   try {
     const res = await supabase.from('platform_settings').select('key, value').in('key', keys);
     if (res.error) return {};

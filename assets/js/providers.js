@@ -19,7 +19,7 @@ import {
   updateNurse, updatePhysio, updateProfile, reviewNurseDoc, reviewPhysioDoc, downloadCsv,
   signDocUrl, listBucketFolder, loadPlatformContact, loadPlatformSettings,
   loadVisitTimes, loadStaff, loadStaffCandidates, saveStaff, deleteStaff, saveCommission,
-} from './data.js?v=7';
+} from './data.js?v=8';
 
 const UNASSIGNED_KEY = '__unassigned__';
 const STATUS_ORDER = { approved: 0, pending: 1, rejected: 2, suspended: 3, none: 4, no_profile: 5 };
@@ -1157,7 +1157,7 @@ export async function mountProvidersPage(ctx) {
     const money = earningsOf(bookings);
     const live = availabilityOf(state, provider);
     const wa = whatsappHref(provider, state.platformContact?.whatsapp);
-    const generalRate = state.platformSettings?.commission_rate?.rate ?? null;
+    const generalRate = state.platformSettings?.commission_rate?.rate ?? state.platformSettings?.platform_commission?.rate ?? null;
     const effectiveRate = provider.commissionRate !== null ? provider.commissionRate : generalRate;
     const differentRate = bookings.filter((b) => b.commission_rate !== null && b.commission_rate !== undefined
       && effectiveRate !== null && Number(b.commission_rate) !== Number(effectiveRate)).length;
@@ -1337,7 +1337,7 @@ export async function mountProvidersPage(ctx) {
       if (state.revenueTo && day > state.revenueTo) return false;
       return true;
     };
-    const generalRate = state.platformSettings?.commission_rate?.rate ?? null;
+    const generalRate = state.platformSettings?.commission_rate?.rate ?? state.platformSettings?.platform_commission?.rate ?? null;
     const rows = state.providers.map((provider) => {
       const bookings = providerBookings(state, provider).filter(inRange);
       return { provider, money: earningsOf(bookings), count: bookings.length };
