@@ -37,7 +37,7 @@ export async function loadAll(supabase) {
       supabase.from(TABLES.nurseDocs).select('id, nurse_id, document_type, review_status, storage_path, created_at, rejection_reason'),
       supabase.from(TABLES.physioDocs).select('id, physio_id, document_type, review_status, storage_path, created_at, rejection_reason'),
       supabase.from(TABLES.bookings)
-        .select('id, patient_id, nurse_id, physio_id, provider_type, status, governorate, city, visit_date, start_time, price, total_price, created_at, payment_status')
+        .select('id, patient_id, nurse_id, physio_id, provider_type, status, governorate, city, visit_date, start_time, price, total_price, created_at, payment_status, commission_rate, commission_amount, nurse_net_amount')
         .order('created_at', { ascending: false })
         .limit(2000),
       supabase.from(TABLES.availability).select('id, nurse_id, day_of_week, start_time, end_time, is_available').limit(2000),
@@ -57,6 +57,29 @@ export async function loadAll(supabase) {
     bookings: bookingsRes.data || [],
     availability: availRes.data || [],
   };
+}
+
+export async function loadLiveStatus(supabase) {
+  const res = await supabase.from('provider_live_status').select('user_id, is_available, note, updated_at');
+  if (res.error) return [];
+  return res.data || [];
+}
+
+export async function saveLiveStatus(supabase, userId, isAvailable, actorId, note = null) {
+  const { error } = await supabase.from('provider_live_status').upsert({
+    user_id: userId,
+    is_available: isAvailable,
+    note,
+    updated_by: actorId || null,
+    updated_at: new Date().toISOString(),
+  });
+  if (error) throw error;
+}
+
+export async function saveCommission(supabase, role, rowId, rate) {
+  const table = role === 'physiotherapist' ? TABLES.physios : TABLES.nurses;
+  const { error } = await supabase.from(table).update({ commission_rate: rate }).eq('id', rowId);
+  if (error) throw error;
 }
 
 export async function loadPatients(supabase) {

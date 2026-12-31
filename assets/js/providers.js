@@ -16,7 +16,7 @@ import {
 import {
   loadAll, loadAudit, loadPatients, loadSetting, saveSetting, logAudit,
   updateNurse, updatePhysio, updateProfile, reviewNurseDoc, reviewPhysioDoc, downloadCsv,
-} from './data.js?v=4';
+} from './data.js?v=5';
 
 const UNASSIGNED_KEY = '__unassigned__';
 const STATUS_ORDER = { approved: 0, pending: 1, rejected: 2, suspended: 3, none: 4, no_profile: 5 };
@@ -39,6 +39,7 @@ const VIEWS = [
   { key: 'physio', label: 'العلاج الطبيعي', icon: '🦵' },
   { key: 'providers', label: 'المقدّمون', icon: '🗺️' },
   { key: 'patients', label: 'المرضى', icon: '🧑‍🤝‍🧑' },
+  { key: 'revenue', label: 'الإيرادات', icon: '💰' },
   { key: 'documents', label: 'المستندات المعلقة', icon: '📄' },
   { key: 'coverage', label: 'الطلبات والتغطية', icon: '📈' },
   { key: 'availability', label: 'التوفر', icon: '🗓️' },
@@ -208,6 +209,59 @@ function docPills(docs) {
   }).join('');
 }
 
+function availabilityOf(state, provider) {
+  const row = state.liveStatus.get(provider.id);
+  return row ? Boolean(row.is_available) : null;
+}
+
+function availabilityMark(state, provider) {
+  const live = availabilityOf(state, provider);
+  if (live === true) return '<span class="marker marker-on">متوفر</span>';
+  if (live === false) return '<span class="marker marker-off">مش متوفر</span>';
+  return '<span class="marker marker-unknown">متوفر؟ غير محدد</span>';
+}
+
+function statusMark(provider) {
+  const status = provider.status || VERIFICATION_STATUS.none;
+  return `<span class="marker marker-${provider.statusKey === 'approved' ? 'on' : provider.statusKey === 'pending' ? 'wait' : 'off'}">${escapeHtml(status.ar)}</span>`;
+}
+
+function providerBookings(state, provider) {
+  return state.data.bookings.filter((b) => (provider.role === 'physiotherapist' ? b.physio_id === provider.id : b.nurse_id === provider.id));
+}
+
+function earningsOf(bookings) {
+  const completed = bookings.filter((b) => String(b.status).toLowerCase() === 'completed');
+  const paid = completed.filter((b) => String(b.payment_status || '').toLowerCase() === 'paid');
+  const gross = completed.reduce((sum, b) => sum + Number(b.total_price || b.price || 0), 0);
+  const commission = completed.reduce((sum, b) => sum + Number(b.commission_amount || 0), 0);
+  const net = completed.reduce((sum, b) => sum + Number(b.nurse_net_amount || (Number(b.total_price || b.price || 0) - Number(b.commission_amount || 0))), 0);
+  const collected = paid.reduce((sum, b) => sum + Number(b.total_price || b.price || 0), 0);
+  return { completedCount: completed.length, paidCount: paid.length, gross, commission, net, collected };
+}
+
+function whatsappHref(provider) {
+  const digits = String(provider.phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  const intl = digits.startsWith('20') ? digits : digits.startsWith('0') ? `20${digits.slice(1)}` : digits;
+  const text = encodeURIComponent(`مرحباً ${provider.name}، بخصوص حجز زيارة من منصة رعاية.`);
+  return `https://wa.me/${intl}?text=${text}`;
+}
+
+function renderNameList(state, providers, emptyLabel) {
+  if (!providers.length) return `<div class="crm-empty">${escapeHtml(emptyLabel || 'مفيش نتائج.')}</div>`;
+  return `<ul class="name-list">
+    ${providers.map((p) => `
+      <li class="name-item">
+        <button type="button" class="name-button" data-open="${escapeHtml(p.id)}">
+          <span class="name-text">${escapeHtml(p.name)}</span>
+          <span class="name-marks">${availabilityMark(state, p)}${statusMark(p)}</span>
+        </button>
+        ${whatsappHref(p) ? `<a class="wa-btn" href="${escapeHtml(whatsappHref(p))}" target="_blank" rel="noopener" title="واتساب">واتساب</a>` : ''}
+      </li>`).join('')}
+  </ul>`;
+}
+
 function duplicatePhones(providers) {
   const counts = new Map();
   for (const provider of providers) {
@@ -290,7 +344,7 @@ export async function mountProvidersPage(ctx) {
   const supabase = getSupabaseClient();
   const actor = { id: ctx.admin?.id, full_name: ctx.profile?.full_name, email: ctx.profile?.email };
   const state = {
-    data: null, providers: [], groups: [], audit: [], patients: [], pinned: [],
+    data: null, providers: [], groups: [], audit: [], patients: [], pinned: [], liveStatus: new Map(), detailId: null, revenueFrom: '', revenueTo: '',
     selectedKey: null, section: 'all', query: '', view: 'providers',
     filters: { status: '', city: '', priceMin: '', priceMax: '', expMin: '', activeOnly: false },
   };
@@ -393,8 +447,8 @@ export async function mountProvidersPage(ctx) {
         </div>
       </div>
 
-      <div class="provider-grid">
-        ${list.length ? list.map((p) => renderProviderCard(p, duplicates)).join('') : '<div class="crm-card"><div class="crm-empty">مفيش نتائج بالقسم أو الفلاتر دي.</div></div>'}
+      <div class="crm-card mb-16">
+        ${renderNameList(state, list, 'مفيش نتائج بالقسم أو الفلاتر دي.')}
       </div>
 
       <div class="crm-card gov-warnings">
@@ -522,7 +576,7 @@ export async function mountProvidersPage(ctx) {
             <h3>${escapeHtml(group.name)}</h3>
             <span class="crm-pill">${formatNumber(group.providers.length)}</span>
           </div>
-          <div class="provider-grid">${group.providers.map((p) => renderProviderCard(p, duplicates)).join('')}</div>
+          <div class="crm-card">${renderNameList(state, group.providers, 'مفيش حد.')}</div>
         </div>`).join('') || '<div class="crm-card"><div class="crm-empty">مفيش حد في القسم ده.</div></div>'}`;
 
     viewEl.querySelectorAll('[data-edit]').forEach((btn) => btn.addEventListener('click', () => openEdit(btn.dataset.edit)));
@@ -555,21 +609,18 @@ export async function mountProvidersPage(ctx) {
         </div>
       </div>
       <div class="crm-card">
-        <div class="crm-table-wrap">
-          <table class="crm-table">
-            <thead><tr><th>الاسم</th><th>الهاتف</th><th>المحافظة</th><th>المدينة</th><th>الحساب</th><th>انضم</th></tr></thead>
-            <tbody>
-              ${rows.length ? rows.map((p) => `<tr>
-                <td><strong>${escapeHtml(p.full_name || '(بدون اسم)')}</strong></td>
-                <td dir="ltr">${escapeHtml(p.phone || '—')}</td>
-                <td>${escapeHtml(p.governorate || '—')}</td>
-                <td>${escapeHtml(p.city || '—')}</td>
-                <td>${p.suspended_at ? '<span class="status-pill status-suspended">موقوف</span>' : (p.is_active === false ? '<span class="status-pill status-suspended">غير مفعّل</span>' : '<span class="status-pill status-approved">مفعّل</span>')}</td>
-                <td>${escapeHtml(formatDate(p.created_at))}</td>
-              </tr>`).join('') : '<tr><td colspan="6" class="crm-empty">مفيش مرضى مطابقين.</td></tr>'}
-            </tbody>
-          </table>
-        </div>
+        <ul class="name-list">
+          ${rows.map((pt) => `
+            <li class="name-item">
+              <button type="button" class="name-button" data-open-patient="${escapeHtml(pt.id)}">
+                <span class="name-text">${escapeHtml(pt.full_name || '(بدون اسم)')}</span>
+                <span class="name-marks">
+                  <span class="marker marker-unknown">${escapeHtml(pt.governorate || 'بدون محافظة')}</span>
+                  <span class="marker marker-${pt.suspended_at ? 'off' : 'on'}">${pt.suspended_at ? 'موقوف' : 'مفعّل'}</span>
+                </span>
+              </button>
+            </li>`).join('') || '<li class="crm-empty">مفيش مرضى مطابقين.</li>'}
+        </ul>
       </div>`;
 
     document.getElementById('export-patients')?.addEventListener('click', () => {
@@ -577,6 +628,208 @@ export async function mountProvidersPage(ctx) {
         'الاسم': p.full_name || '', 'الهاتف': p.phone || '', 'المحافظة': p.governorate || '',
         'المدينة': p.city || '', 'الحالة': p.suspended_at ? 'موقوف' : (p.is_active === false ? 'غير مفعّل' : 'مفعّل'),
         'انضم': p.created_at || '',
+      })));
+    });
+  }
+
+  function openPerson(providerId) {
+    state.detailId = providerId;
+    state.view = 'detail';
+    navEl?.querySelectorAll('[data-view]').forEach((item) => item.classList.remove('active'));
+    render();
+  }
+
+  function renderDetailView() {
+    const provider = state.providers.find((p) => p.id === state.detailId);
+    if (!provider) { viewEl.innerHTML = '<div class="crm-card"><div class="crm-empty">مش لاقي المقدم ده.</div></div>'; return; }
+    const bookings = providerBookings(state, provider).sort((a, b) => String(b.visit_date || '').localeCompare(String(a.visit_date || '')));
+    const money = earningsOf(bookings);
+    const live = availabilityOf(state, provider);
+    const wa = whatsappHref(provider);
+    const availabilityRows = state.data.availability.filter((row) => row.nurse_id === provider.rowId);
+
+    viewEl.innerHTML = `
+      <div class="crm-card mb-16">
+        <div class="flex-gap" style="justify-content:space-between">
+          <div>
+            <button type="button" class="btn btn-sm btn-outline" id="back-list">→ رجوع للقايمة</button>
+            <h3 style="margin:10px 0 2px;font-size:20px">${escapeHtml(provider.name)}</h3>
+            <div class="text-muted" style="font-size:13px">
+              ${escapeHtml(ROLE_LABELS[provider.role]?.ar || provider.role)}
+              ${provider.gender ? ` · ${provider.gender === 'male' ? 'ذكر' : 'أنثى'}` : ''}
+              · ${escapeHtml(provider.governorate || 'بدون محافظة')}${provider.city ? ` — ${escapeHtml(provider.city)}` : ''}
+            </div>
+          </div>
+          <div class="flex-gap">
+            ${availabilityMark(state, provider)}
+            <button type="button" class="btn btn-sm btn-primary" id="toggle-availability">${live === true ? 'خلّيه مش متوفر' : 'علّمه متوفر دلوقتي'}</button>
+            ${wa ? `<a class="btn btn-sm btn-outline" href="${escapeHtml(wa)}" target="_blank" rel="noopener">واتساب</a>` : ''}
+            <button type="button" class="btn btn-sm btn-outline" data-edit="${escapeHtml(provider.id)}">تعديل البيانات</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="crm-grid crm-grid-4 mb-16">
+        <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">حجوزات</div><div class="crm-kpi-value">${formatNumber(bookings.length)}</div></div>
+        <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">مكتملة</div><div class="crm-kpi-value">${formatNumber(money.completedCount)}</div></div>
+        <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">إجمالي (مكتمل)</div><div class="crm-kpi-value">${escapeHtml(formatEGP(money.gross))}</div></div>
+        <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">عمولة المنصة</div><div class="crm-kpi-value">${escapeHtml(formatEGP(money.commission))}</div></div>
+        <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">صافي المقدم</div><div class="crm-kpi-value">${escapeHtml(formatEGP(money.net))}</div></div>
+        <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">محصّل فعلياً</div><div class="crm-kpi-value text-success">${escapeHtml(formatEGP(money.collected))}</div></div>
+      </div>
+
+      <div class="crm-grid crm-grid-2">
+        <div class="crm-card">
+          <h3 class="crm-card-title">البيانات</h3>
+          <div class="provider-lines">
+            <div class="provider-line"><span class="k">الهاتف</span><span class="v" dir="ltr">${escapeHtml(provider.phone || '—')}</span></div>
+            <div class="provider-line"><span class="k">الإيميل</span><span class="v" dir="ltr">${escapeHtml(provider.email || '—')}</span></div>
+            <div class="provider-line"><span class="k">التخصص</span><span class="v">${escapeHtml(provider.specialization || '—')}</span></div>
+            <div class="provider-line"><span class="k">${provider.role === 'physiotherapist' ? 'سعر الجلسة' : 'سعر الزيارة'}</span><span class="v">${escapeHtml(formatEGP(provider.price))}</span></div>
+            <div class="provider-line"><span class="k">سنوات الخبرة</span><span class="v">${provider.experienceYears ?? '—'}</span></div>
+            <div class="provider-line"><span class="k">العقد</span><span class="v">${escapeHtml(provider.contractLabel)}</span></div>
+            <div class="provider-line"><span class="k">الحساب</span><span class="v">${provider.providerActive === false ? 'غير مفعّل' : 'مفعّل'}</span></div>
+            <div class="provider-line"><span class="k">انضم</span><span class="v">${escapeHtml(formatDate(provider.joinedAt))}</span></div>
+            <div class="provider-line"><span class="k">ترخيص</span><span class="v">${escapeHtml(provider.licenseNumber || '—')}</span></div>
+          </div>
+        </div>
+
+        <div class="crm-card">
+          <h3 class="crm-card-title">المستندات (${formatNumber(provider.docs.total)})</h3>
+          <div class="doc-pills">${docPills(provider.docs)}</div>
+          <h3 class="crm-card-title" style="margin-top:16px">التوفر</h3>
+          ${availabilityRows.length
+            ? `<ul class="plain-list">${availabilityRows.map((row) => `<li>يوم ${row.day_of_week} · ${escapeHtml(row.start_time || '')}–${escapeHtml(row.end_time || '')} · ${row.is_available ? 'متاح' : 'غير متاح'}</li>`).join('')}</ul>`
+            : '<p class="text-muted" style="margin:0;font-size:13px">مفيش جدول توفر أسبوعي متسجل للمقدم ده في قاعدة البيانات. الحالة الحالية اللي فوق هي اللي بتتضبط من هنا.</p>'}
+        </div>
+      </div>
+
+      <div class="crm-card mt-16">
+        <h3 class="crm-card-title">الحجوزات (${formatNumber(bookings.length)})</h3>
+        ${bookings.length ? `<div class="crm-table-wrap"><table class="crm-table">
+          <thead><tr><th>التاريخ</th><th>الحالة</th><th>المحافظة</th><th>الإجمالي</th><th>العمولة</th><th>الصافي</th><th>الدفع</th></tr></thead>
+          <tbody>${bookings.slice(0, 40).map((b) => `<tr>
+            <td>${escapeHtml(b.visit_date || '')} ${escapeHtml(b.start_time || '')}</td>
+            <td>${escapeHtml(b.status || '')}</td>
+            <td>${escapeHtml(b.governorate || '—')}</td>
+            <td>${escapeHtml(formatEGP(b.total_price || b.price))}</td>
+            <td>${escapeHtml(formatEGP(b.commission_amount))}</td>
+            <td>${escapeHtml(formatEGP(b.nurse_net_amount))}</td>
+            <td>${escapeHtml(b.payment_status || '—')}</td>
+          </tr>`).join('')}</tbody></table></div>` : '<div class="crm-empty">مفيش حجوزات مسجلة للمقدم ده.</div>'}
+      </div>`;
+
+    document.getElementById('back-list')?.addEventListener('click', () => { state.view = 'providers'; setView('providers'); });
+    document.getElementById('toggle-availability')?.addEventListener('click', async () => {
+      const next = live !== true;
+      try {
+        await saveLiveStatus(supabase, provider.id, next, actor.id);
+        await logAudit(supabase, actor, { action: next ? 'availability.on' : 'availability.off', entity: 'provider_live_status', entityId: provider.id, entityLabel: provider.name, details: { is_available: next } });
+        state.liveStatus.set(provider.id, { user_id: provider.id, is_available: next });
+        showToast(next ? 'اتسجل متوفر دلوقتي' : 'اتسجل مش متوفر', 'success');
+        render();
+      } catch (err) { showToast(`تعذر الحفظ: ${err.message || err}`, 'error'); }
+    });
+    viewEl.querySelectorAll('[data-edit]').forEach((btn) => btn.addEventListener('click', () => openEdit(btn.dataset.edit)));
+  }
+
+  function openPatient(patient) {
+    const bookings = state.data.bookings.filter((b) => b.patient_id === patient.id);
+    const money = bookings.reduce((sum, b) => sum + Number(b.total_price || b.price || 0), 0);
+    viewEl.innerHTML = `
+      <div class="crm-card mb-16">
+        <button type="button" class="btn btn-sm btn-outline" id="back-patients">→ رجوع للمرضى</button>
+        <h3 style="margin:10px 0 2px;font-size:20px">${escapeHtml(patient.full_name || '(بدون اسم)')}</h3>
+        <div class="text-muted" style="font-size:13px">مريض · ${escapeHtml(patient.governorate || 'بدون محافظة')}${patient.city ? ` — ${escapeHtml(patient.city)}` : ''}</div>
+      </div>
+      <div class="crm-grid crm-grid-2">
+        <div class="crm-card">
+          <h3 class="crm-card-title">البيانات</h3>
+          <div class="provider-lines">
+            <div class="provider-line"><span class="k">الهاتف</span><span class="v" dir="ltr">${escapeHtml(patient.phone || '—')}</span></div>
+            <div class="provider-line"><span class="k">الإيميل</span><span class="v" dir="ltr">${escapeHtml(patient.email || '—')}</span></div>
+            <div class="provider-line"><span class="k">الحساب</span><span class="v">${patient.suspended_at ? 'موقوف' : (patient.is_active === false ? 'غير مفعّل' : 'مفعّل')}</span></div>
+            <div class="provider-line"><span class="k">انضم</span><span class="v">${escapeHtml(formatDate(patient.created_at))}</span></div>
+          </div>
+        </div>
+        <div class="crm-card">
+          <h3 class="crm-card-title">الحجوزات (${formatNumber(bookings.length)})</h3>
+          <p class="text-muted" style="margin:0 0 8px;font-size:13px">إجمالي قيمة الحجوزات: ${escapeHtml(formatEGP(money))}</p>
+          ${bookings.length ? `<ul class="plain-list">${bookings.slice(0, 15).map((b) => `<li>${escapeHtml(b.visit_date || '')} · ${escapeHtml(b.status || '')} · ${escapeHtml(formatEGP(b.total_price || b.price))}</li>`).join('')}</ul>` : '<div class="crm-empty">مفيش حجوزات للمريض ده.</div>'}
+        </div>
+      </div>`;
+    document.getElementById('back-patients')?.addEventListener('click', () => setView('patients'));
+  }
+
+  function renderRevenueView() {
+    const inRange = (booking) => {
+      const day = String(booking.visit_date || booking.created_at || '').slice(0, 10);
+      if (state.revenueFrom && day < state.revenueFrom) return false;
+      if (state.revenueTo && day > state.revenueTo) return false;
+      return true;
+    };
+    const rows = state.providers.map((provider) => {
+      const bookings = providerBookings(state, provider).filter(inRange);
+      return { provider, money: earningsOf(bookings), count: bookings.length };
+    }).sort((a, b) => b.money.gross - a.money.gross);
+    const totals = rows.reduce((acc, row) => ({
+      gross: acc.gross + row.money.gross,
+      commission: acc.commission + row.money.commission,
+      net: acc.net + row.money.net,
+      collected: acc.collected + row.money.collected,
+      completed: acc.completed + row.money.completedCount,
+    }), { gross: 0, commission: 0, net: 0, collected: 0, completed: 0 });
+
+    viewEl.innerHTML = `
+      <div class="crm-card mb-16">
+        <div class="flex-gap" style="justify-content:space-between;flex-wrap:wrap;gap:12px">
+          <div>
+            <h3 class="crm-card-title" style="margin:0">الإيرادات</h3>
+            <div class="text-muted" style="font-size:13px">من الحجوزات الحقيقية — المكتملة بس هي اللي بتتحسب إيراد، والمحصّل هو المدفوع فعلاً</div>
+          </div>
+          <div class="flex-gap">
+            <input type="date" class="crm-input" id="rev-from" value="${escapeHtml(state.revenueFrom)}" style="max-width:160px" />
+            <input type="date" class="crm-input" id="rev-to" value="${escapeHtml(state.revenueTo)}" style="max-width:160px" />
+            <button type="button" class="btn btn-sm btn-outline" id="export-revenue">⬇️ تصدير Excel</button>
+          </div>
+        </div>
+        <div class="crm-grid crm-grid-4" style="margin-top:14px">
+          <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">إجمالي مكتمل</div><div class="crm-kpi-value">${escapeHtml(formatEGP(totals.gross))}</div></div>
+          <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">عمولة المنصة</div><div class="crm-kpi-value">${escapeHtml(formatEGP(totals.commission))}</div></div>
+          <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">صافي المقدمين</div><div class="crm-kpi-value">${escapeHtml(formatEGP(totals.net))}</div></div>
+          <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">محصّل فعلياً</div><div class="crm-kpi-value text-success">${escapeHtml(formatEGP(totals.collected))}</div></div>
+        </div>
+      </div>
+      <div class="crm-card">
+        <ul class="name-list">
+          ${rows.map(({ provider, money }) => `
+            <li class="name-item">
+              <button type="button" class="name-button" data-open="${escapeHtml(provider.id)}">
+                <span class="name-text">${escapeHtml(provider.name)}</span>
+                <span class="name-marks">
+                  <span class="marker marker-unknown">${escapeHtml(provider.governorate || 'بدون محافظة')}</span>
+                  <span class="marker marker-on">${escapeHtml(formatEGP(money.gross))}</span>
+                  <span class="marker marker-wait">عمولة ${escapeHtml(formatEGP(money.commission))}</span>
+                  <span class="marker marker-off">صافي ${escapeHtml(formatEGP(money.net))}</span>
+                </span>
+              </button>
+            </li>`).join('')}
+        </ul>
+      </div>`;
+
+    const rerender = () => {
+      state.revenueFrom = document.getElementById('rev-from')?.value || '';
+      state.revenueTo = document.getElementById('rev-to')?.value || '';
+      render();
+    };
+    document.getElementById('rev-from')?.addEventListener('change', rerender);
+    document.getElementById('rev-to')?.addEventListener('change', rerender);
+    document.getElementById('export-revenue')?.addEventListener('click', () => {
+      downloadCsv('reaya-revenue.csv', rows.map(({ provider, money, count }) => ({
+        'المقدم': provider.name, 'الدور': provider.role === 'physiotherapist' ? 'علاج طبيعي' : 'تمريض',
+        'المحافظة': provider.governorate || '', 'حجوزات': count, 'مكتملة': money.completedCount,
+        'إجمالي مكتمل': Math.round(money.gross), 'عمولة المنصة': Math.round(money.commission),
+        'صافي المقدم': Math.round(money.net), 'محصّل': Math.round(money.collected),
       })));
     });
   }
@@ -978,6 +1231,8 @@ export async function mountProvidersPage(ctx) {
     else if (state.view === 'nursing') renderRoleView('nurse');
     else if (state.view === 'physio') renderRoleView('physiotherapist');
     else if (state.view === 'patients') renderPatientsView();
+    else if (state.view === 'revenue') renderRevenueView();
+    else if (state.view === 'detail') renderDetailView();
     else if (state.view === 'documents') renderDocumentsView();
     else if (state.view === 'coverage') renderCoverageView();
     else if (state.view === 'availability') renderAvailabilityView();
@@ -991,6 +1246,7 @@ export async function mountProvidersPage(ctx) {
       state.data = await loadAll(supabase);
       try { state.patients = await loadPatients(supabase); } catch { state.patients = []; }
       try { state.pinned = (await loadSetting(supabase, 'pinned_governorates', DEFAULT_PINNED)) || DEFAULT_PINNED; } catch { state.pinned = DEFAULT_PINNED; }
+      try { const rows = await loadLiveStatus(supabase); state.liveStatus = new Map(rows.map((r) => [r.user_id, r])); } catch { state.liveStatus = new Map(); }
       state.providers = buildProviders(state.data);
       state.groups = groupProviders(state.providers);
       try { state.audit = await loadAudit(supabase); } catch { state.audit = []; }
@@ -1032,6 +1288,16 @@ export async function mountProvidersPage(ctx) {
     event.preventDefault();
     setView(item.dataset.view);
   }));
+
+  document.addEventListener('click', (event) => {
+    const openBtn = event.target.closest('[data-open]');
+    if (openBtn) { openPerson(openBtn.dataset.open); return; }
+    const patientBtn = event.target.closest('[data-open-patient]');
+    if (patientBtn) {
+      const patient = state.patients.find((p) => p.id === patientBtn.dataset.openPatient);
+      if (patient) openPatient(patient);
+    }
+  });
 
   document.getElementById('btn-refresh')?.addEventListener('click', reload);
   document.getElementById('filter-form')?.addEventListener('input', (event) => {
