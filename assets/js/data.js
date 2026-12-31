@@ -32,9 +32,9 @@ export async function loadAll(supabase) {
         .in('role', ['nurse', 'physiotherapist'])
         .order('created_at', { ascending: true }),
       selectWithGender(supabase, TABLES.nurses,
-        'id, user_id, governorate, city, specialization, verification_status, verified, is_active, contract_status, visit_price, experience_years, license_number, qualifications, rejection_reason, archived_at, gender'),
+        'id, user_id, governorate, city, specialization, verification_status, verified, is_active, contract_status, visit_price, experience_years, license_number, qualifications, rejection_reason, archived_at, gender, commission_rate'),
       selectWithGender(supabase, TABLES.physios,
-        'id, user_id, governorate, city, specialization, verification_status, verified, is_active, accepting_bookings, contract_status, session_price, experience_years, license_number, qualifications, rejection_reason, archived_at, updated_at, gender'),
+        'id, user_id, governorate, city, specialization, verification_status, verified, is_active, accepting_bookings, contract_status, session_price, experience_years, license_number, qualifications, rejection_reason, archived_at, updated_at, gender, commission_rate'),
       supabase.from(TABLES.nurseDocs).select('id, nurse_id, document_type, review_status, storage_path, created_at, rejection_reason'),
       supabase.from(TABLES.physioDocs).select('id, physio_id, document_type, review_status, storage_path, created_at, rejection_reason'),
       supabase.from(TABLES.contracts).select('id, nurse_id, nurse_user_id, storage_path, file_name, status, rejection_reason, created_at'),
@@ -47,8 +47,9 @@ export async function loadAll(supabase) {
     25000
   );
 
-  const firstError = [profilesRes, nursesRes, physiosRes, nurseDocsRes, physioDocsRes, bookingsRes, availRes].find((r) => r.error);
-  if (firstError) throw firstError.error;
+  const results = { profiles: profilesRes, nurses: nursesRes, physios: physiosRes, nurseDocs: nurseDocsRes, physioDocs: physioDocsRes, bookings: bookingsRes, availability: availRes };
+  const errors = Object.entries(results).filter(([, res]) => res.error).map(([key, res]) => `${key}: ${res.error.message || res.error}`);
+  if (errors.length === Object.keys(results).length) throw new Error(errors[0]);
 
   return {
     profiles: profilesRes.data || [],
@@ -59,6 +60,7 @@ export async function loadAll(supabase) {
     contracts: contractsRes.error ? [] : (contractsRes.data || []),
     bookings: bookingsRes.data || [],
     availability: availRes.data || [],
+    partialErrors: errors,
   };
 }
 
@@ -256,4 +258,62 @@ export async function loadPlatformSettings(supabase, keys = ['payment_methods', 
   } catch {
     return {};
   }
+}
+
+
+/** أوقات الزيارة الحقيقية: الحضور والانتهاء بيتسجلوا في visit_codes لحظة الكود. */
+export async function loadVisitTimes(supabase) {
+  const res = await supabase.from('visit_codes')
+    .select('booking_id, code_type, used_at, is_used')
+    .eq('is_used', true)
+    .limit(4000);
+  if (res.error) return [];
+  return res.data || [];
+}
+
+/** فريق العمل في الـCRM — جدول مستقل، مش بيتلمس منه أي حساب. */
+export async function loadStaff(supabase) {
+  const res = await supabase.from('crm_staff')
+    .select('id, user_id, full_name, email, phone, role, permissions, is_active, note, created_at, updated_at')
+    .order('created_at', { ascending: true });
+  if (res.error) throw res.error;
+  return res.data || [];
+}
+
+export async function loadStaffCandidates(supabase) {
+  const res = await supabase.from('profiles')
+    .select('id, full_name, email, phone, role, is_active')
+    .neq('role', 'admin')
+    .order('full_name', { ascending: true })
+    .limit(500);
+  if (res.error) throw res.error;
+  return res.data || [];
+}
+
+export async function saveStaff(supabase, row) {
+  const payload = {
+    user_id: row.user_id,
+    full_name: row.full_name || null,
+    email: row.email || null,
+    phone: row.phone || null,
+    role: row.role || 'viewer',
+    permissions: row.permissions || [],
+    is_active: row.is_active !== false,
+    note: row.note || null,
+    updated_at: new Date().toISOString(),
+  };
+  if (row.id) {
+    const { error } = await supabase.from('crm_staff').update(payload).eq('id', row.id);
+    if (error) throw error;
+    return row.id;
+  }
+  payload.created_by = row.created_by || null;
+  const { data, error } = await supabase.from('crm_staff').insert(payload).select('id').single();
+  if (error) throw error;
+  return data?.id || null;
+}
+
+export async function deleteStaff(supabase, id) {
+  const { error } = await supabase.from('crm_staff').delete().eq('id', id);
+  if (error) throw error;
 }

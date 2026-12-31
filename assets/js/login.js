@@ -5,7 +5,7 @@
  */
 
 import { getSupabaseClient, isSupabaseConfigured } from './supabase.js?v=2';
-import { profileIsAdmin } from './auth.js?v=2';
+import { profileIsAdmin } from './auth.js?v=3';
 
 const form = document.getElementById('login-form');
 const emailEl = document.getElementById('login-email');

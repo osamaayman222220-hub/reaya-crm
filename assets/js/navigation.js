@@ -12,6 +12,7 @@ export const NAV_ITEMS = [
   { key: 'revenue', label: 'الإيرادات', icon: '💰' },
   { key: 'documents', label: 'المستندات', icon: '📄' },
   { key: 'contact', label: 'قنوات التواصل', icon: '📞' },
+  { key: 'staff', label: 'الفريق والصلاحيات', icon: '👥' },
   { key: 'coverage', label: 'الطلبات والتغطية', icon: '📈' },
   { key: 'availability', label: 'التوفر', icon: '🗓️' },
   { key: 'quality', label: 'جودة البيانات', icon: '⚠️' },

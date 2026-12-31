@@ -3,8 +3,8 @@
  */
 
 import { isSupabaseConfigured } from './supabase.js?v=2';
-import { getAdminProfile, goToLogin, signOut } from './auth.js?v=2';
-import { renderNavigation } from './navigation.js?v=7';
+import { getAdminProfile, goToLogin, signOut } from './auth.js?v=3';
+import { renderNavigation } from './navigation.js?v=8';
 import { CRM_CONFIG } from './config.js?v=2';
 
 export function escapeHtml(value) {
@@ -72,11 +72,11 @@ function showBlockedScreen(reason) {
   main.innerHTML = `
     <div class="crm-card" style="max-width:560px;margin:40px auto;text-align:center">
       <div style="font-size:34px;margin-bottom:8px">🔒</div>
-      <h2 style="font-size:18px;margin-bottom:8px">الصفحة دي لمدير النظام بس</h2>
+      <h2 style="font-size:18px;margin-bottom:8px">مفيش صلاحية دخول للـCRM</h2>
       <p class="text-muted" style="margin:0 0 16px">
         ${reason === 'no_session'
-          ? 'مفيش جلسة دخول حالياً. سجّل الدخول بحساب المدير من صفحة تسجيل الدخول.'
-          : 'الحساب اللي داخل مش حساب مدير. سجّل الدخول بحساب المدير عشان تشوف دليل مقدمي الخدمة.'}
+          ? 'مفيش جلسة دخول حالياً. سجّل الدخول من صفحة تسجيل الدخول.'
+          : 'الحساب اللي داخل مش مدير ولا موظف مفعّل في الـCRM. اطلب من مدير النظام يضيفك من شاشة «الفريق والصلاحيات».'}
       </p>
       <div class="flex-gap" style="justify-content:center">
         <a class="btn btn-primary" href="${CRM_CONFIG.loginPath}">تسجيل الدخول</a>
@@ -100,7 +100,7 @@ export async function initCrmPage(activePageKey, pageTitleKey) {
       banner.textContent = 'إعدادات Supabase غير موجودة. تأكد إن الملف docs/js/config.js محمّل قبل سكربتات الـ CRM.';
     }
     showBlockedScreen('no_session');
-    return { admin: null, profile: null, blocked: true };
+    return { admin: null, profile: null, access: null, blocked: true };
   }
 
   let result;
@@ -113,16 +113,16 @@ export async function initCrmPage(activePageKey, pageTitleKey) {
       banner.textContent = `تعذر التحقق من حساب المدير: ${err.message}`;
     }
     showBlockedScreen('no_session');
-    return { admin: null, profile: null, blocked: true, error: err };
+    return { admin: null, profile: null, access: null, blocked: true, error: err };
   }
 
-  if (!result.profile || result.reason) {
+  if (!result.access || result.reason) {
     if (result.reason === 'no_session') {
       goToLogin();
       return { admin: null, profile: null, blocked: true };
     }
     showBlockedScreen(result.reason);
-    return { admin: result.user, profile: result.profile, blocked: true };
+    return { admin: result.user, profile: result.profile, access: null, blocked: true };
   }
 
   const nameEl = document.getElementById('current-admin-name');
@@ -133,5 +133,5 @@ export async function initCrmPage(activePageKey, pageTitleKey) {
     window.location.href = CRM_CONFIG.loginPath;
   });
 
-  return { admin: result.user, profile: result.profile, blocked: false };
+  return { admin: result.user, profile: result.profile, access: result.access, blocked: false };
 }

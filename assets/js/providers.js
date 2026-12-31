@@ -5,7 +5,7 @@
  */
 
 import { getSupabaseClient } from './supabase.js?v=2';
-import { escapeHtml, formatEGP, formatDate, formatNumber, phoneInfo, showToast } from './app.js?v=8';
+import { escapeHtml, formatEGP, formatDate, formatNumber, phoneInfo, showToast } from './app.js?v=9';
 import {
   ROLE_LABELS,
   VERIFICATION_STATUS,
@@ -18,7 +18,8 @@ import {
   loadAll, loadAudit, loadPatients, loadSetting, saveSetting, logAudit,
   updateNurse, updatePhysio, updateProfile, reviewNurseDoc, reviewPhysioDoc, downloadCsv,
   signDocUrl, listBucketFolder, loadPlatformContact, loadPlatformSettings,
-} from './data.js?v=6';
+  loadVisitTimes, loadStaff, loadStaffCandidates, saveStaff, deleteStaff, saveCommission,
+} from './data.js?v=7';
 
 const UNASSIGNED_KEY = '__unassigned__';
 const STATUS_ORDER = { approved: 0, pending: 1, rejected: 2, suspended: 3, none: 4, no_profile: 5 };
@@ -49,6 +50,53 @@ const VIEWS = [
   { key: 'quality', label: 'جودة البيانات', icon: '⚠️' },
   { key: 'audit', label: 'سجل التغييرات', icon: '🧾' },
 ];
+
+const PERMISSIONS = [
+  { key: 'view.nursing', label: 'شاشة التمريض' },
+  { key: 'view.physio', label: 'شاشة العلاج الطبيعي' },
+  { key: 'view.providers', label: 'شاشة المقدّمين بالمحافظة' },
+  { key: 'view.patients', label: 'شاشة المرضى' },
+  { key: 'view.revenue', label: 'شاشة الإيرادات' },
+  { key: 'view.documents', label: 'المستندات وفتح الملفات' },
+  { key: 'view.coverage', label: 'الطلبات والتغطية' },
+  { key: 'view.availability', label: 'شاشة التوفر' },
+  { key: 'view.quality', label: 'جودة البيانات' },
+  { key: 'view.audit', label: 'سجل التغييرات' },
+  { key: 'view.contact', label: 'قنوات التواصل' },
+  { key: 'act.doc.review', label: 'اعتماد أو رفض المستندات' },
+  { key: 'act.provider.edit', label: 'تعديل بيانات المقدّمين' },
+  { key: 'act.availability.set', label: 'تغيير حالة التوفر' },
+  { key: 'act.commission.set', label: 'تحديد نسبة عمولة لمقدم' },
+  { key: 'act.export', label: 'تصدير Excel' },
+];
+
+const ALL_VIEWS = PERMISSIONS.filter((p) => p.key.startsWith('view.')).map((p) => p.key);
+
+const STAFF_ROLES = {
+  manager: {
+    label: 'مدير تشغيل',
+    permissions: [...ALL_VIEWS, 'act.doc.review', 'act.provider.edit', 'act.availability.set', 'act.commission.set', 'act.export'],
+  },
+  documents: {
+    label: 'مراجع مستندات',
+    permissions: ['view.documents', 'view.providers', 'view.nursing', 'view.physio', 'act.doc.review'],
+  },
+  finance: {
+    label: 'مالي',
+    permissions: ['view.revenue', 'view.providers', 'view.nursing', 'view.physio', 'view.contact', 'act.export', 'act.commission.set'],
+  },
+  support: {
+    label: 'دعم عملاء',
+    permissions: ['view.providers', 'view.nursing', 'view.physio', 'view.patients', 'view.availability', 'view.contact', 'act.availability.set'],
+  },
+  viewer: { label: 'مشاهدة فقط', permissions: [...ALL_VIEWS] },
+};
+
+const VIEW_PERMISSION = {
+  nursing: 'view.nursing', physio: 'view.physio', providers: 'view.providers', patients: 'view.patients',
+  revenue: 'view.revenue', documents: 'view.documents', coverage: 'view.coverage', availability: 'view.availability',
+  quality: 'view.quality', audit: 'view.audit', contact: 'view.contact', staff: 'staff.manage',
+};
 
 const DEFAULT_PINNED = ['الغربية', 'الفيوم', 'الدقهلية', 'بني سويف', 'البحيرة'];
 
@@ -150,6 +198,8 @@ function buildProviders(data) {
     return {
       id: profile.id,
       rowId: row?.id || null,
+      userId: profile.id,
+      commissionRate: row && row.commission_rate !== null && row.commission_rate !== undefined ? Number(row.commission_rate) : null,
       name: profile.full_name || '(بدون اسم)',
       role: profile.role,
       gender,
@@ -259,6 +309,13 @@ function providerBookings(state, provider) {
   return state.data.bookings.filter((b) => (provider.role === 'physiotherapist'
     ? b.physio_id === providerRowId
     : b.nurse_id === providerRowId));
+}
+
+function clockOf(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('ar-EG-u-nu-latn', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Cairo' });
 }
 
 function money0(value) {
@@ -393,9 +450,14 @@ export async function mountProvidersPage(ctx) {
 
   const supabase = getSupabaseClient();
   const actor = { id: ctx.admin?.id, full_name: ctx.profile?.full_name, email: ctx.profile?.email };
+  const access = ctx.access || { isAdmin: false, role: 'viewer', permissions: [] };
+  const isAdmin = Boolean(access.isAdmin);
+  const can = (permission) => isAdmin || (access.permissions || []).includes(permission);
+  const canView = (viewKey) => isAdmin || can(VIEW_PERMISSION[viewKey] || 'view.providers');
   const state = {
     data: null, providers: [], groups: [], audit: [], patients: [], pinned: [], liveStatus: new Map(), detailId: null, revenueFrom: '', revenueTo: '',
     platformContact: null, platformSettings: {}, docFilter: 'pending', storage: { path: '', entries: [], error: '', loaded: false, loading: false },
+    visitTimes: new Map(), staff: [], staffCandidates: [], staffError: '',
     selectedKey: null, section: 'all', query: '', view: 'providers',
     filters: { status: '', city: '', priceMin: '', priceMax: '', expMin: '', activeOnly: false },
   };
@@ -408,6 +470,13 @@ export async function mountProvidersPage(ctx) {
   const searchMeta = document.getElementById('search-meta');
   const updatedEl = document.getElementById('last-updated');
   const navEl = document.getElementById('crm-sidebar');
+
+  // الشريط الجانبي بيتقلّم حسب صلاحيات الحساب: اللي مش مصرح له بشاشة مش بيشوفها.
+  navEl?.querySelectorAll('[data-view]').forEach((item) => {
+    const key = item.dataset.view;
+    if (key === 'staff') { if (!isAdmin) item.remove(); return; }
+    if (!canView(key)) item.remove();
+  });
 
   function setView(view) {
     state.view = view;
@@ -505,7 +574,7 @@ export async function mountProvidersPage(ctx) {
       <div class="crm-card gov-warnings">
         <div class="flex-gap" style="justify-content:space-between">
           <h3 class="crm-card-title" style="margin:0">ملاحظات على بيانات ${escapeHtml(group.name)}</h3>
-          <button type="button" class="btn btn-sm btn-outline" id="export-gov">⬇️ تصدير المحافظة Excel</button>
+          ${can('act.export') ? `<button type="button" class="btn btn-sm btn-outline" id="export-gov">⬇️ تصدير المحافظة Excel</button>` : ''}
         </div>
         ${warnings.length ? `<ul>${warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul>` : '<p class="text-muted" style="margin:0">مفيش ملاحظات.</p>'}
       </div>`;
@@ -656,7 +725,7 @@ export async function mountProvidersPage(ctx) {
           <div class="flex-gap">
             <button type="button" class="btn btn-sm ${state.docFilter === 'pending' ? 'btn-primary' : 'btn-outline'}" data-doc-filter="pending">معلقة (${formatNumber(pending.length)})</button>
             <button type="button" class="btn btn-sm ${state.docFilter === 'all' ? 'btn-primary' : 'btn-outline'}" data-doc-filter="all">الكل (${formatNumber(all.length)})</button>
-            <button type="button" class="btn btn-sm btn-outline" id="export-docs">⬇️ تصدير Excel</button>
+            ${can('act.export') ? `<button type="button" class="btn btn-sm btn-outline" id="export-docs">⬇️ تصدير Excel</button>` : ''}
           </div>
         </div>
       </div>
@@ -675,7 +744,7 @@ export async function mountProvidersPage(ctx) {
                   <td>${provider.role === 'physiotherapist' ? 'علاج طبيعي' : 'تمريض'}</td>
                   <td>${escapeHtml(formatDate(doc.createdAt))}</td>
                   <td><span class="doc-pill ${review.cls}">${escapeHtml(review.ar)}</span></td>
-                  <td>${doc.status === 'pending' ? `
+                  <td>${doc.status === 'pending' && can('act.doc.review') ? `
                     <button class="btn btn-sm btn-primary" data-doc-approve="${escapeHtml(doc.id)}" data-doc-kind="${provider.role === 'physiotherapist' ? 'physio' : 'nurse'}" data-doc-provider="${escapeHtml(provider.id)}">اعتماد</button>
                     <button class="btn btn-sm btn-outline" data-doc-reject="${escapeHtml(doc.id)}" data-doc-kind="${provider.role === 'physiotherapist' ? 'physio' : 'nurse'}" data-doc-provider="${escapeHtml(provider.id)}">رفض</button>` : '<span class="text-muted">—</span>'}
                   </td>
@@ -725,6 +794,180 @@ export async function mountProvidersPage(ctx) {
     });
 
     if (!state.storage.loaded && !state.storage.loading) loadStorage(state.storage.path || '');
+  }
+
+  /* ---------------------- الفريق والصلاحيات ---------------------- */
+
+  function staffRoleLabel(role) {
+    return STAFF_ROLES[role]?.label || role || 'غير محدد';
+  }
+
+  function permissionChecks(selected = []) {
+    return `<div class="perm-grid">${PERMISSIONS.map((perm) => `
+      <label class="pin-option"><input type="checkbox" name="perm" value="${escapeHtml(perm.key)}" ${selected.includes(perm.key) ? 'checked' : ''} /> ${escapeHtml(perm.label)}</label>`).join('')}</div>`;
+  }
+
+  async function renderStaffView() {
+    if (!isAdmin) {
+      viewEl.innerHTML = '<div class="crm-card"><div class="crm-empty">إدارة الفريق والصلاحيات للمدير بس.</div></div>';
+      return;
+    }
+    if (!state.staffCandidates.length) {
+      try { state.staffCandidates = await loadStaffCandidates(supabase); } catch { state.staffCandidates = []; }
+    }
+    const staff = state.staff || [];
+    const taken = new Set(staff.map((row) => row.user_id));
+    const candidates = state.staffCandidates.filter((row) => !taken.has(row.id));
+
+    viewEl.innerHTML = `
+      <div class="crm-card mb-16">
+        <div class="flex-gap" style="justify-content:space-between;align-items:flex-start">
+          <div>
+            <h3 class="crm-card-title" style="margin:0">الفريق والصلاحيات</h3>
+            <div class="text-muted" style="font-size:13px">${formatNumber(staff.length)} موظف في الـCRM · الصلاحيات بتحدد كل شاشة وكل إجراء. الحساب نفسه بيتعمل من المنصة، وهنا بتديله وصول للـCRM بس.</div>
+          </div>
+        </div>
+        ${state.staffError ? `<div class="crm-empty text-danger" style="margin-top:10px">تعذر تحميل الفريق: ${escapeHtml(state.staffError)}</div>` : ''}
+      </div>
+
+      <div class="crm-card mb-16">
+        <h3 class="crm-card-title">إضافة موظف</h3>
+        ${candidates.length ? `
+        <form id="staff-form" class="crm-form-grid">
+          <div class="crm-field"><label>الحساب</label>
+            <select class="crm-select" name="user_id" required>
+              <option value="">اختار حساب موجود</option>
+              ${candidates.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.full_name || c.email || c.phone || c.id)} — ${escapeHtml(c.email || c.phone || '')} (${escapeHtml(c.role || '')})</option>`).join('')}
+            </select>
+          </div>
+          <div class="crm-field"><label>الدور</label>
+            <select class="crm-select" name="role" id="staff-role">
+              ${Object.entries(STAFF_ROLES).map(([key, meta]) => `<option value="${escapeHtml(key)}">${escapeHtml(meta.label)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="crm-field" style="grid-column:1/-1"><label>ملاحظة (اختياري)</label><input class="crm-input" name="note" placeholder="مثال: مسؤول مستندات الفيوم" /></div>
+          <div class="crm-field" style="grid-column:1/-1"><label>الصلاحيات</label>
+            <div id="staff-perms">${permissionChecks(STAFF_ROLES.manager.permissions)}</div>
+          </div>
+          <div class="flex-gap" style="grid-column:1/-1;justify-content:flex-end">
+            <button type="submit" class="btn btn-primary">إضافة للفريق</button>
+          </div>
+        </form>` : '<div class="crm-empty">مفيش حسابات متاحة للإضافة. أي حساب جديد بيتعمل من المنصة أول، وبعدها يظهر هنا.</div>'}
+      </div>
+
+      <div class="crm-card">
+        <h3 class="crm-card-title">الموظفون</h3>
+        ${staff.length ? `<div class="crm-table-wrap"><table class="crm-table">
+          <thead><tr><th>الاسم</th><th>الحساب</th><th>الدور</th><th>الصلاحيات</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+          <tbody>${staff.map((row) => `
+            <tr>
+              <td>${escapeHtml(row.full_name || '—')}</td>
+              <td dir="ltr">${escapeHtml(row.email || row.phone || row.user_id)}</td>
+              <td>${escapeHtml(staffRoleLabel(row.role))}</td>
+              <td>${formatNumber((row.permissions || []).length)} صلاحية</td>
+              <td>${row.is_active ? '<span class="doc-pill ok">مفعّل</span>' : '<span class="doc-pill no">موقوف</span>'}</td>
+              <td>
+                <button class="btn btn-sm btn-outline" data-staff-edit="${escapeHtml(row.id)}">الصلاحيات</button>
+                <button class="btn btn-sm ${row.is_active ? 'btn-outline' : 'btn-primary'}" data-staff-toggle="${escapeHtml(row.id)}">${row.is_active ? 'إيقاف' : 'تفعيل'}</button>
+                <button class="btn btn-sm btn-outline" data-staff-delete="${escapeHtml(row.id)}">إزالة</button>
+              </td>
+            </tr>`).join('')}</tbody>
+        </table></div>` : '<div class="crm-empty">مفيش موظفين لسه. المدير بس هو اللي داخل. ضيف أول موظف من الفورم اللي فوق لما تحدد مين هو.</div>'}
+      </div>`;
+
+    document.getElementById('staff-role')?.addEventListener('change', (event) => {
+      const preset = STAFF_ROLES[event.target.value]?.permissions || [];
+      const host = document.getElementById('staff-perms');
+      if (host) host.innerHTML = permissionChecks(preset);
+    });
+
+    document.getElementById('staff-form')?.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const form = new FormData(event.target);
+      const userId = String(form.get('user_id') || '');
+      if (!userId) return;
+      const candidate = state.staffCandidates.find((c) => c.id === userId);
+      const permissions = [...event.target.querySelectorAll('input[name="perm"]:checked')].map((el) => el.value);
+      try {
+        await saveStaff(supabase, {
+          user_id: userId,
+          full_name: candidate?.full_name || null,
+          email: candidate?.email || null,
+          phone: candidate?.phone || null,
+          role: String(form.get('role') || 'viewer'),
+          permissions,
+          note: String(form.get('note') || '').trim() || null,
+          created_by: actor.id || null,
+        });
+        await logAudit(supabase, actor, { action: 'staff.add', entity: 'crm_staff', entityLabel: candidate?.full_name || userId, details: { role: form.get('role'), permissions } });
+        showToast('اتضاف للفريق', 'success');
+        state.staff = await loadStaff(supabase);
+        render();
+      } catch (err) { showToast(`تعذر الإضافة: ${err.message || err}`, 'error'); }
+    });
+
+    viewEl.querySelectorAll('[data-staff-toggle]').forEach((btn) => btn.addEventListener('click', async () => {
+      const row = state.staff.find((r) => r.id === btn.dataset.staffToggle);
+      if (!row) return;
+      try {
+        await saveStaff(supabase, { ...row, is_active: !row.is_active });
+        await logAudit(supabase, actor, { action: row.is_active ? 'staff.suspend' : 'staff.activate', entity: 'crm_staff', entityId: row.id, entityLabel: row.full_name || row.email });
+        state.staff = await loadStaff(supabase);
+        render();
+      } catch (err) { showToast(`تعذر التحديث: ${err.message || err}`, 'error'); }
+    }));
+
+    viewEl.querySelectorAll('[data-staff-delete]').forEach((btn) => btn.addEventListener('click', async () => {
+      const row = state.staff.find((r) => r.id === btn.dataset.staffDelete);
+      if (!row || !window.confirm(`إزالة ${row.full_name || row.email} من فريق الـCRM؟ الحساب نفسه مش بيتأثر.`)) return;
+      try {
+        await deleteStaff(supabase, row.id);
+        await logAudit(supabase, actor, { action: 'staff.remove', entity: 'crm_staff', entityId: row.id, entityLabel: row.full_name || row.email });
+        state.staff = await loadStaff(supabase);
+        render();
+      } catch (err) { showToast(`تعذر الإزالة: ${err.message || err}`, 'error'); }
+    }));
+
+    viewEl.querySelectorAll('[data-staff-edit]').forEach((btn) => btn.addEventListener('click', () => {
+      const row = state.staff.find((r) => r.id === btn.dataset.staffEdit);
+      if (!row) return;
+      const overlay = document.createElement('div');
+      overlay.className = 'crm-modal';
+      overlay.innerHTML = `
+        <div class="crm-modal-card">
+          <div class="flex-gap" style="justify-content:space-between;margin-bottom:12px">
+            <h3 class="crm-card-title" style="margin:0">صلاحيات ${escapeHtml(row.full_name || row.email || '')}</h3>
+            <button type="button" class="btn btn-sm btn-ghost" data-close>✕</button>
+          </div>
+          <form id="staff-perm-form">
+            <div class="crm-field"><label>الدور</label>
+              <select class="crm-select" name="role">
+                ${Object.entries(STAFF_ROLES).map(([key, meta]) => `<option value="${escapeHtml(key)}" ${row.role === key ? 'selected' : ''}>${escapeHtml(meta.label)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="crm-field" style="margin-top:10px"><label>الصلاحيات</label>${permissionChecks(row.permissions || [])}</div>
+            <div class="flex-gap" style="justify-content:flex-end;margin-top:14px">
+              <button type="button" class="btn btn-outline" data-close>إلغاء</button>
+              <button type="submit" class="btn btn-primary">حفظ</button>
+            </div>
+          </form>
+        </div>`;
+      document.body.appendChild(overlay);
+      overlay.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => overlay.remove()));
+      overlay.querySelector('#staff-perm-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const permissions = [...overlay.querySelectorAll('input[name="perm"]:checked')].map((el) => el.value);
+        const role = new FormData(event.target).get('role');
+        try {
+          await saveStaff(supabase, { ...row, role, permissions });
+          await logAudit(supabase, actor, { action: 'staff.permissions', entity: 'crm_staff', entityId: row.id, entityLabel: row.full_name || row.email, details: { role, permissions } });
+          overlay.remove();
+          state.staff = await loadStaff(supabase);
+          showToast('اتحفظت الصلاحيات', 'success');
+          render();
+        } catch (err) { showToast(`تعذر الحفظ: ${err.message || err}`, 'error'); }
+      });
+    }));
   }
 
   /* ---------------------- قنوات التواصل الحقيقية ---------------------- */
@@ -834,7 +1077,7 @@ export async function mountProvidersPage(ctx) {
               ${role === 'nurse' ? ` · ${formatNumber(males)} ذكر · ${formatNumber(females)} أنثى · ${formatNumber(unknown)} جنس غير مسجل` : ''}
             </div>
           </div>
-          <button type="button" class="btn btn-sm btn-outline" id="export-role">⬇️ تصدير Excel</button>
+          ${can('act.export') ? `<button type="button" class="btn btn-sm btn-outline" id="export-role">⬇️ تصدير Excel</button>` : ''}
         </div>
       </div>
       ${groups.map((group) => `
@@ -876,6 +1119,7 @@ export async function mountProvidersPage(ctx) {
         </div>
       </div>
       <div class="crm-card">
+        <div class="text-muted" style="font-size:12px;margin-bottom:10px">المبالغ من كل حجز زي ما اتسجلت وقت الحجز. النسبة اللي جنب كل اسم هي نسبته الحالية: الخاصة لو محددة له، وإلا النسبة العامة من إعدادات المنصة — وتغييرها بيسري على الحجوزات الجديدة، مش بيرجع يغيّر القديمة.</div>
         <ul class="name-list">
           ${rows.map((pt) => `
             <li class="name-item">
@@ -913,6 +1157,10 @@ export async function mountProvidersPage(ctx) {
     const money = earningsOf(bookings);
     const live = availabilityOf(state, provider);
     const wa = whatsappHref(provider, state.platformContact?.whatsapp);
+    const generalRate = state.platformSettings?.commission_rate?.rate ?? null;
+    const effectiveRate = provider.commissionRate !== null ? provider.commissionRate : generalRate;
+    const differentRate = bookings.filter((b) => b.commission_rate !== null && b.commission_rate !== undefined
+      && effectiveRate !== null && Number(b.commission_rate) !== Number(effectiveRate)).length;
     const availabilityRows = state.data.availability.filter((row) => row.nurse_id === provider.rowId);
 
     viewEl.innerHTML = `
@@ -929,9 +1177,9 @@ export async function mountProvidersPage(ctx) {
           </div>
           <div class="flex-gap">
             ${availabilityMark(state, provider)}
-            <button type="button" class="btn btn-sm btn-primary" id="toggle-availability">${live === true ? 'خلّيه مش متوفر' : 'علّمه متوفر دلوقتي'}</button>
+            ${can('act.availability.set') ? `<button type="button" class="btn btn-sm btn-primary" id="toggle-availability">${live === true ? 'خلّيه مش متوفر' : 'علّمه متوفر دلوقتي'}</button>` : ''}
             ${wa ? `<a class="btn btn-sm btn-outline" href="${escapeHtml(wa)}" target="_blank" rel="noopener" title="فتح واتساب المنصة برسالة جاهزة">واتساب المنصة</a>` : ''}
-            <button type="button" class="btn btn-sm btn-outline" data-edit="${escapeHtml(provider.id)}">تعديل البيانات</button>
+            ${can('act.provider.edit') ? `<button type="button" class="btn btn-sm btn-outline" data-edit="${escapeHtml(provider.id)}">تعديل البيانات</button>` : ''}
           </div>
         </div>
       </div>
@@ -972,18 +1220,44 @@ export async function mountProvidersPage(ctx) {
       </div>
 
       <div class="crm-card mt-16">
+        <h3 class="crm-card-title">العمولة</h3>
+        <div class="crm-grid crm-grid-2">
+          <div class="provider-lines">
+            <div class="provider-line"><span class="k">نسبة المقدم</span><span class="v">${provider.commissionRate !== null ? `${escapeHtml(String(provider.commissionRate))}%` : 'النسبة العامة'}</span></div>
+            <div class="provider-line"><span class="k">النسبة العامة للمنصة</span><span class="v">${generalRate !== null ? `${escapeHtml(String(generalRate))}%` : 'غير مسجلة'}</span></div>
+            <div class="provider-line"><span class="k">عمولة الحجوزات المكتملة</span><span class="v">${escapeHtml(formatEGP(money.commission))}</span></div>
+            <div class="provider-line"><span class="k">عدد الحجوزات بنسبة مختلفة</span><span class="v">${formatNumber(differentRate)}</span></div>
+          </div>
+          <div>
+            ${can('act.commission.set') ? `<form id="commission-form" class="flex-gap" style="align-items:flex-end;gap:8px;flex-wrap:wrap">
+              <div class="crm-field" style="margin:0"><label>نسبة العمولة للمقدم ده %</label>
+                <input class="crm-input" type="number" min="0" max="100" step="0.5" name="rate" value="${provider.commissionRate ?? ''}" placeholder="${generalRate ?? ''}" style="max-width:150px" /></div>
+              <button class="btn btn-sm btn-primary" type="submit">حفظ النسبة</button>
+              <button class="btn btn-sm btn-outline" type="button" id="commission-reset">رجوع للنسبة العامة</button>
+            </form>` : '<div class="text-muted" style="font-size:12.5px">مش مصرح لك بتعديل نسبة العمولة.</div>'}
+            <p class="text-muted" style="font-size:12px;margin:10px 0 0">دي إعداد بتملكه إنت، مش رقم محسوب. الحجوزات القديمة بتحتفظ بالنسبة اللي اتسجلت وقتها، والتغيير بيسري على الحجوزات الجديدة.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="crm-card mt-16">
         <h3 class="crm-card-title">الحجوزات (${formatNumber(bookings.length)})</h3>
         ${bookings.length ? `<div class="crm-table-wrap"><table class="crm-table">
-          <thead><tr><th>التاريخ</th><th>الحالة</th><th>المحافظة</th><th>الإجمالي</th><th>العمولة</th><th>الصافي</th><th>الدفع</th></tr></thead>
-          <tbody>${bookings.slice(0, 40).map((b) => `<tr>
-            <td>${escapeHtml(b.visit_date || '')} ${escapeHtml(b.start_time || '')}</td>
+          <thead><tr><th>التاريخ</th><th>الميعاد</th><th>الحضور الفعلي</th><th>الانتهاء الفعلي</th><th>الحالة</th><th>الإجمالي</th><th>العمولة</th><th>الصافي</th><th>الدفع</th></tr></thead>
+          <tbody>${bookings.slice(0, 40).map((b) => {
+            const times = state.visitTimes.get(b.id) || {};
+            return `<tr>
+            <td>${escapeHtml(b.visit_date || '')}</td>
+            <td dir="ltr">${escapeHtml([b.start_time, b.end_time].filter(Boolean).join(' → ') || '—')}</td>
+            <td dir="ltr">${times.start ? escapeHtml(clockOf(times.start)) : '<span class="text-muted">مش متسجل</span>'}</td>
+            <td dir="ltr">${times.end ? escapeHtml(clockOf(times.end)) : '<span class="text-muted">مش متسجل</span>'}</td>
             <td>${escapeHtml(b.status || '')}</td>
-            <td>${escapeHtml(b.governorate || '—')}</td>
             <td>${escapeHtml(formatEGP(b.total_price || b.price))}</td>
             <td>${escapeHtml(formatEGP(b.commission_amount))}</td>
             <td>${escapeHtml(formatEGP(b.nurse_net_amount))}</td>
             <td>${escapeHtml(b.payment_status || '—')}</td>
-          </tr>`).join('')}</tbody></table></div>` : '<div class="crm-empty">مفيش حجوزات مسجلة للمقدم ده.</div>'}
+          </tr>`;
+          }).join('')}</tbody></table></div>` : '<div class="crm-empty">مفيش حجوزات مسجلة للمقدم ده.</div>'}
       </div>`;
 
     document.getElementById('back-list')?.addEventListener('click', () => { state.view = 'providers'; setView('providers'); });
@@ -998,6 +1272,28 @@ export async function mountProvidersPage(ctx) {
       } catch (err) { showToast(`تعذر الحفظ: ${err.message || err}`, 'error'); }
     });
     viewEl.querySelectorAll('[data-edit]').forEach((btn) => btn.addEventListener('click', () => openEdit(btn.dataset.edit)));
+
+    const saveRate = async (rate) => {
+      try {
+        await saveCommission(supabase, provider.role, provider.rowId || provider.id, rate);
+        await logAudit(supabase, actor, {
+          action: 'commission.set', entity: provider.role === 'physiotherapist' ? 'physiotherapist_profiles' : 'nurse_profiles',
+          entityId: provider.rowId || provider.id, entityLabel: provider.name,
+          details: { from: provider.commissionRate, to: rate },
+        });
+        showToast(rate === null ? 'رجعت للنسبة العامة' : `اتحفظت النسبة ${rate}%`, 'success');
+        await reload();
+      } catch (err) { showToast(`تعذر الحفظ: ${err.message || err}`, 'error'); }
+    };
+    document.getElementById('commission-form')?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const raw = new FormData(event.target).get('rate');
+      if (raw === '' || raw === null) { saveRate(null); return; }
+      const rate = Number(raw);
+      if (!Number.isFinite(rate) || rate < 0 || rate > 100) { showToast('النسبة لازم تكون بين 0 و100', 'error'); return; }
+      saveRate(rate);
+    });
+    document.getElementById('commission-reset')?.addEventListener('click', () => saveRate(null));
   }
 
   function openPatient(patient) {
@@ -1022,7 +1318,13 @@ export async function mountProvidersPage(ctx) {
         <div class="crm-card">
           <h3 class="crm-card-title">الحجوزات (${formatNumber(bookings.length)})</h3>
           <p class="text-muted" style="margin:0 0 8px;font-size:13px">إجمالي قيمة الحجوزات: ${escapeHtml(formatEGP(money))}</p>
-          ${bookings.length ? `<ul class="plain-list">${bookings.slice(0, 15).map((b) => `<li>${escapeHtml(b.visit_date || '')} · ${escapeHtml(b.status || '')} · ${escapeHtml(formatEGP(b.total_price || b.price))}</li>`).join('')}</ul>` : '<div class="crm-empty">مفيش حجوزات للمريض ده.</div>'}
+          ${bookings.length ? `<ul class="plain-list">${bookings.slice(0, 20).map((b) => {
+            const times = state.visitTimes.get(b.id) || {};
+            const actual = times.start || times.end
+              ? ` · حضور ${escapeHtml(times.start ? clockOf(times.start) : '—')} · انتهاء ${escapeHtml(times.end ? clockOf(times.end) : '—')}`
+              : ' · مفيش وقت زيارة متسجل';
+            return `<li>${escapeHtml(b.visit_date || '')} · ${escapeHtml(b.status || '')} · ${escapeHtml(formatEGP(b.total_price || b.price))}${actual}</li>`;
+          }).join('')}</ul>` : '<div class="crm-empty">مفيش حجوزات للمريض ده.</div>'}
         </div>
       </div>`;
     document.getElementById('back-patients')?.addEventListener('click', () => setView('patients'));
@@ -1035,6 +1337,7 @@ export async function mountProvidersPage(ctx) {
       if (state.revenueTo && day > state.revenueTo) return false;
       return true;
     };
+    const generalRate = state.platformSettings?.commission_rate?.rate ?? null;
     const rows = state.providers.map((provider) => {
       const bookings = providerBookings(state, provider).filter(inRange);
       return { provider, money: earningsOf(bookings), count: bookings.length };
@@ -1057,7 +1360,7 @@ export async function mountProvidersPage(ctx) {
           <div class="flex-gap">
             <input type="date" class="crm-input" id="rev-from" value="${escapeHtml(state.revenueFrom)}" style="max-width:160px" />
             <input type="date" class="crm-input" id="rev-to" value="${escapeHtml(state.revenueTo)}" style="max-width:160px" />
-            <button type="button" class="btn btn-sm btn-outline" id="export-revenue">⬇️ تصدير Excel</button>
+            ${can('act.export') ? `<button type="button" class="btn btn-sm btn-outline" id="export-revenue">⬇️ تصدير Excel</button>` : ''}
           </div>
         </div>
         <div class="crm-grid crm-grid-4" style="margin-top:14px">
@@ -1068,6 +1371,7 @@ export async function mountProvidersPage(ctx) {
         </div>
       </div>
       <div class="crm-card">
+        <div class="text-muted" style="font-size:12px;margin-bottom:10px">المبالغ من كل حجز زي ما اتسجلت وقت الحجز. النسبة اللي جنب كل اسم هي نسبته الحالية: الخاصة لو محددة له، وإلا النسبة العامة من إعدادات المنصة — وتغييرها بيسري على الحجوزات الجديدة، مش بيرجع يغيّر القديمة.</div>
         <ul class="name-list">
           ${rows.map(({ provider, money }) => `
             <li class="name-item">
@@ -1076,6 +1380,7 @@ export async function mountProvidersPage(ctx) {
                 <span class="name-marks">
                   <span class="marker marker-unknown">${escapeHtml(provider.governorate || 'بدون محافظة')}</span>
                   <span class="marker marker-on">${escapeHtml(money0(money.gross))}</span>
+                  <span class="marker marker-unknown">${provider.commissionRate !== null ? `${escapeHtml(String(provider.commissionRate))}%` : (generalRate !== null ? `${escapeHtml(String(generalRate))}% (عامة)` : 'نسبة غير مسجلة')}</span>
                   <span class="marker marker-wait">عمولة ${escapeHtml(money0(money.commission))}</span>
                   <span class="marker marker-off">صافي ${escapeHtml(money0(money.net))}</span>
                 </span>
@@ -1494,6 +1799,11 @@ export async function mountProvidersPage(ctx) {
 
   function render() {
     if (!state.data) return;
+    if (!canView(state.view)) {
+      viewEl.innerHTML = `<div class="crm-card"><div class="crm-empty">الحساب اللي داخل مش مصرح له بالشاشة دي.
+        <div class="text-muted" style="margin-top:8px;font-size:12.5px">صلاحيتك الحالية: ${escapeHtml(STAFF_ROLES[access.role]?.label || access.role || 'غير محدد')} — كلم مدير النظام لو محتاج وصول.</div></div></div>`;
+      return;
+    }
     if (state.view === 'providers') renderProvidersView();
     else if (state.view === 'nursing') renderRoleView('nurse');
     else if (state.view === 'physio') renderRoleView('physiotherapist');
@@ -1502,6 +1812,7 @@ export async function mountProvidersPage(ctx) {
     else if (state.view === 'detail') renderDetailView();
     else if (state.view === 'documents') renderDocumentsView();
     else if (state.view === 'contact') renderContactView();
+    else if (state.view === 'staff') renderStaffView();
     else if (state.view === 'coverage') renderCoverageView();
     else if (state.view === 'availability') renderAvailabilityView();
     else if (state.view === 'quality') renderQualityView();
@@ -1520,6 +1831,20 @@ export async function mountProvidersPage(ctx) {
       try { state.audit = await loadAudit(supabase); } catch { state.audit = []; }
       try { state.platformContact = await loadPlatformContact(CRM_CONFIG.platformUrl); } catch { state.platformContact = null; }
       try { state.platformSettings = await loadPlatformSettings(supabase); } catch { state.platformSettings = {}; }
+      try {
+        const codes = await loadVisitTimes(supabase);
+        const map = new Map();
+        for (const row of codes) {
+          const entry = map.get(row.booking_id) || {};
+          if (row.code_type === 'start') entry.start = row.used_at;
+          else if (row.code_type === 'end') entry.end = row.used_at;
+          map.set(row.booking_id, entry);
+        }
+        state.visitTimes = map;
+      } catch { state.visitTimes = new Map(); }
+      if (isAdmin) {
+        try { state.staff = await loadStaff(supabase); state.staffError = ''; } catch (err) { state.staff = []; state.staffError = err.message || String(err); }
+      }
 
       const hashKey = readHash();
       state.selectedKey = state.groups.some((g) => g.key === hashKey)
@@ -1595,5 +1920,6 @@ export async function mountProvidersPage(ctx) {
   document.getElementById('export-all')?.addEventListener('click', () => exportProviders(state.providers, 'all'));
 
   await reload();
-  setView('providers');
+  const firstAllowed = VIEWS.find((v) => canView(v.key))?.key || 'providers';
+  setView(canView('providers') ? 'providers' : firstAllowed);
 }
