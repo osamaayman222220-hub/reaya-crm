@@ -2,7 +2,7 @@
  * REAYA CRM - Sidebar & topbar shell
  */
 
-import { CRM_CONFIG } from './config.js';
+import { CRM_CONFIG } from './config.js?v=2';
 
 export const NAV_ITEMS = [
   { key: 'nursing', label: 'التمريض', icon: '🩺' },

@@ -4,19 +4,19 @@
  * وكل حاجة بتتقرأ وتتكتب على قاعدة البيانات، وكل كتابة بتتسجل في سجل التغييرات.
  */
 
-import { getSupabaseClient } from './supabase.js';
-import { escapeHtml, formatEGP, formatDate, formatNumber, phoneInfo, showToast } from './app.js';
+import { getSupabaseClient } from './supabase.js?v=2';
+import { escapeHtml, formatEGP, formatDate, formatNumber, phoneInfo, showToast } from './app.js?v=2';
 import {
   ROLE_LABELS,
   VERIFICATION_STATUS,
   CONTRACT_STATUS,
   DOCUMENT_LABELS,
   DOC_REVIEW_LABELS,
-} from './config.js';
+} from './config.js?v=2';
 import {
   loadAll, loadAudit, loadPatients, loadSetting, saveSetting, logAudit,
   updateNurse, updatePhysio, updateProfile, reviewNurseDoc, reviewPhysioDoc, downloadCsv,
-} from './data.js';
+} from './data.js?v=2';
 
 const UNASSIGNED_KEY = '__unassigned__';
 const STATUS_ORDER = { approved: 0, pending: 1, rejected: 2, suspended: 3, none: 4, no_profile: 5 };

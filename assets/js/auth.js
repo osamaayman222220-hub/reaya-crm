@@ -3,8 +3,8 @@
  * Same rule as the admin dashboard: a signed-in user whose profiles.role = 'admin'.
  */
 
-import { getSupabaseClient, isSupabaseConfigured, withTimeout } from './supabase.js';
-import { CRM_CONFIG } from './config.js';
+import { getSupabaseClient, isSupabaseConfigured, withTimeout } from './supabase.js?v=2';
+import { CRM_CONFIG } from './config.js?v=2';
 
 export function currentPagePath() {
   const path = window.location.pathname;

@@ -4,8 +4,8 @@
  * profiles.role is not 'admin' (the same check the admin dashboard uses).
  */
 
-import { getSupabaseClient, isSupabaseConfigured } from './supabase.js';
-import { profileIsAdmin } from './auth.js';
+import { getSupabaseClient, isSupabaseConfigured } from './supabase.js?v=2';
+import { profileIsAdmin } from './auth.js?v=2';
 
 const form = document.getElementById('login-form');
 const emailEl = document.getElementById('login-email');

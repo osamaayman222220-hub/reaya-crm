@@ -2,7 +2,7 @@
  * CRM رعاية - طبقة البيانات: قراءة وكتابة مع تسجيل كل تغيير.
  */
 
-import { getSupabaseClient, withTimeout } from './supabase.js';
+import { getSupabaseClient, withTimeout } from './supabase.js?v=2';
 
 export const TABLES = {
   profiles: 'profiles',

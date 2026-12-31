@@ -2,10 +2,10 @@
  * REAYA CRM - Shared bootstrap & UI utilities
  */
 
-import { isSupabaseConfigured } from './supabase.js';
-import { getAdminProfile, goToLogin, signOut } from './auth.js';
-import { renderNavigation } from './navigation.js';
-import { CRM_CONFIG } from './config.js';
+import { isSupabaseConfigured } from './supabase.js?v=2';
+import { getAdminProfile, goToLogin, signOut } from './auth.js?v=2';
+import { renderNavigation } from './navigation.js?v=2';
+import { CRM_CONFIG } from './config.js?v=2';
 
 export function escapeHtml(value) {
   if (value === null || value === undefined) return '';

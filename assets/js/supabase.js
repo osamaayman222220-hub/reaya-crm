@@ -4,7 +4,7 @@
  * saved by the login page is the same session this CRM reads.
  */
 
-import { CRM_CONFIG } from './config.js';
+import { CRM_CONFIG } from './config.js?v=2';
 
 let cachedClient = null;
 
