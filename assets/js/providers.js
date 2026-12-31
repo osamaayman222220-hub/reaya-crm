@@ -248,12 +248,25 @@ function earningsOf(bookings) {
   return { completedCount: completed.length, paidCount: paid.length, gross, commission, net, collected };
 }
 
+/**
+ * رقم واتساب المنصة نفسه اللي ورا أيقونة الواتساب العائمة في الموقع
+ * (docs/js/config.js -> app.support.whatsapp = '201040371639').
+ * أزرار الواتساب هنا بتفتح محادثة مع المنصة، مش مع المقدم، وبتجهّز رسالة
+ * فيها اسم المقدم والخدمة والمحافظة عشان الموظف يكمل الحجز من هناك.
+ */
+const PLATFORM_WHATSAPP = '201040371639';
+
 function whatsappHref(provider) {
-  const digits = String(provider.phone || '').replace(/\D/g, '');
-  if (!digits) return '';
-  const intl = digits.startsWith('20') ? digits : digits.startsWith('0') ? `20${digits.slice(1)}` : digits;
-  const text = encodeURIComponent(`مرحباً ${provider.name}، بخصوص حجز زيارة من منصة رعاية.`);
-  return `https://wa.me/${intl}?text=${text}`;
+  const service = ROLE_LABELS[provider.role]?.ar || 'خدمة منزلية';
+  const governorate = provider.governorate || 'بدون محافظة';
+  const where = provider.city ? `${governorate} — ${provider.city}` : governorate;
+  const lines = [
+    `مرحباً رعاية، عايز أحجز ${service}.`,
+    `المقدم: ${provider.name}`,
+    `المحافظة: ${where}`,
+    provider.id ? `كود المقدم: ${provider.id}` : '',
+  ].filter(Boolean);
+  return `https://wa.me/${PLATFORM_WHATSAPP}?text=${encodeURIComponent(lines.join('\n'))}`;
 }
 
 function renderNameList(state, providers, emptyLabel) {
@@ -265,7 +278,7 @@ function renderNameList(state, providers, emptyLabel) {
           <span class="name-text">${escapeHtml(p.name)}</span>
           <span class="name-marks">${availabilityMark(state, p)}${statusMark(p)}</span>
         </button>
-        ${whatsappHref(p) ? `<a class="wa-btn" href="${escapeHtml(whatsappHref(p))}" target="_blank" rel="noopener" title="واتساب">واتساب</a>` : ''}
+        ${whatsappHref(p) ? `<a class="wa-btn" href="${escapeHtml(whatsappHref(p))}" target="_blank" rel="noopener" title="فتح واتساب المنصة برسالة جاهزة فيها اسم المقدم والخدمة والمحافظة">واتساب</a>` : ''}
       </li>`).join('')}
   </ul>`;
 }
@@ -671,7 +684,7 @@ export async function mountProvidersPage(ctx) {
           <div class="flex-gap">
             ${availabilityMark(state, provider)}
             <button type="button" class="btn btn-sm btn-primary" id="toggle-availability">${live === true ? 'خلّيه مش متوفر' : 'علّمه متوفر دلوقتي'}</button>
-            ${wa ? `<a class="btn btn-sm btn-outline" href="${escapeHtml(wa)}" target="_blank" rel="noopener">واتساب</a>` : ''}
+            ${wa ? `<a class="btn btn-sm btn-outline" href="${escapeHtml(wa)}" target="_blank" rel="noopener" title="فتح واتساب المنصة برسالة جاهزة">واتساب المنصة</a>` : ''}
             <button type="button" class="btn btn-sm btn-outline" data-edit="${escapeHtml(provider.id)}">تعديل البيانات</button>
           </div>
         </div>
