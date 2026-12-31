@@ -680,7 +680,7 @@ export async function mountProvidersPage(ctx) {
       <div class="crm-grid crm-grid-4 mb-16">
         <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">حجوزات</div><div class="crm-kpi-value">${formatNumber(bookings.length)}</div></div>
         <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">مكتملة</div><div class="crm-kpi-value">${formatNumber(money.completedCount)}</div></div>
-        <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">إجمالي (مكتمل)</div><div class="crm-kpi-value">${escapeHtml(money0(row.money.gross))}</div></div>
+        <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">إجمالي (مكتمل)</div><div class="crm-kpi-value">${escapeHtml(money0(money.gross))}</div></div>
         <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">عمولة المنصة</div><div class="crm-kpi-value">${escapeHtml(money0(money.commission))}</div></div>
         <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">صافي المقدم</div><div class="crm-kpi-value">${escapeHtml(money0(money.net))}</div></div>
         <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">محصّل فعلياً</div><div class="crm-kpi-value text-success">${escapeHtml(money0(money.collected))}</div></div>
@@ -816,7 +816,7 @@ export async function mountProvidersPage(ctx) {
                 <span class="name-text">${escapeHtml(provider.name)}</span>
                 <span class="name-marks">
                   <span class="marker marker-unknown">${escapeHtml(provider.governorate || 'بدون محافظة')}</span>
-                  <span class="marker marker-on">${escapeHtml(money0(row.money.gross))}</span>
+                  <span class="marker marker-on">${escapeHtml(money0(money.gross))}</span>
                   <span class="marker marker-wait">عمولة ${escapeHtml(money0(money.commission))}</span>
                   <span class="marker marker-off">صافي ${escapeHtml(money0(money.net))}</span>
                 </span>
