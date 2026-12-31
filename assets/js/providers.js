@@ -227,7 +227,15 @@ function statusMark(provider) {
 }
 
 function providerBookings(state, provider) {
-  return state.data.bookings.filter((b) => (provider.role === 'physiotherapist' ? b.physio_id === provider.id : b.nurse_id === provider.id));
+  const providerRowId = provider.rowId || provider.id;
+  return state.data.bookings.filter((b) => (provider.role === 'physiotherapist'
+    ? b.physio_id === providerRowId
+    : b.nurse_id === providerRowId));
+}
+
+function money0(value) {
+  const num = Number(value || 0);
+  return num > 0 ? formatEGP(num) : '0 ج.م';
 }
 
 function earningsOf(bookings) {
@@ -672,10 +680,10 @@ export async function mountProvidersPage(ctx) {
       <div class="crm-grid crm-grid-4 mb-16">
         <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">حجوزات</div><div class="crm-kpi-value">${formatNumber(bookings.length)}</div></div>
         <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">مكتملة</div><div class="crm-kpi-value">${formatNumber(money.completedCount)}</div></div>
-        <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">إجمالي (مكتمل)</div><div class="crm-kpi-value">${escapeHtml(formatEGP(money.gross))}</div></div>
-        <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">عمولة المنصة</div><div class="crm-kpi-value">${escapeHtml(formatEGP(money.commission))}</div></div>
-        <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">صافي المقدم</div><div class="crm-kpi-value">${escapeHtml(formatEGP(money.net))}</div></div>
-        <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">محصّل فعلياً</div><div class="crm-kpi-value text-success">${escapeHtml(formatEGP(money.collected))}</div></div>
+        <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">إجمالي (مكتمل)</div><div class="crm-kpi-value">${escapeHtml(money0(row.money.gross))}</div></div>
+        <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">عمولة المنصة</div><div class="crm-kpi-value">${escapeHtml(money0(money.commission))}</div></div>
+        <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">صافي المقدم</div><div class="crm-kpi-value">${escapeHtml(money0(money.net))}</div></div>
+        <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">محصّل فعلياً</div><div class="crm-kpi-value text-success">${escapeHtml(money0(money.collected))}</div></div>
       </div>
 
       <div class="crm-grid crm-grid-2">
@@ -794,10 +802,10 @@ export async function mountProvidersPage(ctx) {
           </div>
         </div>
         <div class="crm-grid crm-grid-4" style="margin-top:14px">
-          <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">إجمالي مكتمل</div><div class="crm-kpi-value">${escapeHtml(formatEGP(totals.gross))}</div></div>
-          <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">عمولة المنصة</div><div class="crm-kpi-value">${escapeHtml(formatEGP(totals.commission))}</div></div>
-          <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">صافي المقدمين</div><div class="crm-kpi-value">${escapeHtml(formatEGP(totals.net))}</div></div>
-          <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">محصّل فعلياً</div><div class="crm-kpi-value text-success">${escapeHtml(formatEGP(totals.collected))}</div></div>
+          <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">إجمالي مكتمل</div><div class="crm-kpi-value">${escapeHtml(money0(totals.gross))}</div></div>
+          <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">عمولة المنصة</div><div class="crm-kpi-value">${escapeHtml(money0(totals.commission))}</div></div>
+          <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">صافي المقدمين</div><div class="crm-kpi-value">${escapeHtml(money0(totals.net))}</div></div>
+          <div class="crm-card crm-kpi-card"><div class="crm-kpi-label">محصّل فعلياً</div><div class="crm-kpi-value text-success">${escapeHtml(money0(totals.collected))}</div></div>
         </div>
       </div>
       <div class="crm-card">
@@ -808,9 +816,9 @@ export async function mountProvidersPage(ctx) {
                 <span class="name-text">${escapeHtml(provider.name)}</span>
                 <span class="name-marks">
                   <span class="marker marker-unknown">${escapeHtml(provider.governorate || 'بدون محافظة')}</span>
-                  <span class="marker marker-on">${escapeHtml(formatEGP(money.gross))}</span>
-                  <span class="marker marker-wait">عمولة ${escapeHtml(formatEGP(money.commission))}</span>
-                  <span class="marker marker-off">صافي ${escapeHtml(formatEGP(money.net))}</span>
+                  <span class="marker marker-on">${escapeHtml(money0(row.money.gross))}</span>
+                  <span class="marker marker-wait">عمولة ${escapeHtml(money0(money.commission))}</span>
+                  <span class="marker marker-off">صافي ${escapeHtml(money0(money.net))}</span>
                 </span>
               </button>
             </li>`).join('')}
