@@ -10,6 +10,7 @@ export const TABLES = {
   physios: 'physiotherapist_profiles',
   nurseDocs: 'nurse_documents',
   physioDocs: 'physiotherapist_documents',
+  contracts: 'nurse_contracts',
   bookings: 'bookings',
   availability: 'nurse_availability',
   audit: 'crm_audit_log',
@@ -24,7 +25,7 @@ async function selectWithGender(supabase, table, columns) {
 }
 
 export async function loadAll(supabase) {
-  const [profilesRes, nursesRes, physiosRes, nurseDocsRes, physioDocsRes, bookingsRes, availRes] = await withTimeout(
+  const [profilesRes, nursesRes, physiosRes, nurseDocsRes, physioDocsRes, contractsRes, bookingsRes, availRes] = await withTimeout(
     Promise.all([
       supabase.from(TABLES.profiles)
         .select('id, full_name, phone, email, role, governorate, city, is_active, suspended_at, created_at, updated_at')
@@ -36,6 +37,7 @@ export async function loadAll(supabase) {
         'id, user_id, governorate, city, specialization, verification_status, verified, is_active, accepting_bookings, contract_status, session_price, experience_years, license_number, qualifications, rejection_reason, archived_at, updated_at, gender'),
       supabase.from(TABLES.nurseDocs).select('id, nurse_id, document_type, review_status, storage_path, created_at, rejection_reason'),
       supabase.from(TABLES.physioDocs).select('id, physio_id, document_type, review_status, storage_path, created_at, rejection_reason'),
+      supabase.from(TABLES.contracts).select('id, nurse_id, nurse_user_id, storage_path, file_name, status, rejection_reason, created_at'),
       supabase.from(TABLES.bookings)
         .select('id, patient_id, nurse_id, physio_id, provider_type, status, governorate, city, visit_date, start_time, price, total_price, created_at, payment_status, commission_rate, commission_amount, nurse_net_amount')
         .order('created_at', { ascending: false })
@@ -54,6 +56,7 @@ export async function loadAll(supabase) {
     physios: physiosRes.data || [],
     nurseDocs: nurseDocsRes.data || [],
     physioDocs: physioDocsRes.data || [],
+    contracts: contractsRes.error ? [] : (contractsRes.data || []),
     bookings: bookingsRes.data || [],
     availability: availRes.data || [],
   };
@@ -181,4 +184,76 @@ export function downloadCsv(filename, rows) {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
   return true;
+}
+
+
+/* ------------------------------------------------------------------ *
+ * مستندات: كل ملف بيتفتح من مكانه في التخزين الخاص برابط مؤقت،
+ * من غير أي نسخ للملف ولا مشاركة عامة.
+ * ------------------------------------------------------------------ */
+
+/** رابط مؤقت (ساعة) لفتح مستند من الـbucket الخاص — بيتبني بجلسة الأدمن. */
+export async function signDocUrl(supabase, path, expiresIn = 3600) {
+  const clean = String(path || '').replace(/^\/+/, '');
+  if (!clean) throw new Error('مفيش ملف متسجل على المستند ده');
+  const { data, error } = await supabase.storage.from('private-docs').createSignedUrl(clean, expiresIn);
+  if (error) throw error;
+  if (!data || !data.signedUrl) throw new Error('التخزين مرجّعش رابط للملف ده');
+  return data.signedUrl;
+}
+
+/** قايمة ملفات جوه مجلد في التخزين الخاص (الأدمن ليه صلاحية يشوف الكل). */
+export async function listBucketFolder(supabase, folder = '', limit = 200) {
+  const { data, error } = await supabase.storage.from('private-docs').list(folder, {
+    limit,
+    sortBy: { column: 'name', order: 'asc' },
+  });
+  if (error) throw error;
+  return data || [];
+}
+
+/**
+ * قنوات التواصل الحقيقية للمنصة: بتتقرأ من ملف إعدادات المنصة نفسه
+ * (docs/js/config.js) في كل تحميل، فمش نسخة ثابتة جوه الـCRM.
+ */
+export async function loadPlatformContact(platformUrl) {
+  const contact = {
+    phone: '', whatsapp: '', email: '', hours: '', facebook: '', instagram: '', siteUrl: '',
+    source: '', loadedAt: null, error: '',
+  };
+  try {
+    const url = `${platformUrl}js/config.js?cb=${Date.now()}`;
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const text = await res.text();
+    const pick = (re) => {
+      const m = re.exec(text);
+      return m ? String(m[1]).trim() : '';
+    };
+    contact.phone = pick(/support:\s*\{[\s\S]{0,400}?phone:\s*'([^']+)'/);
+    contact.whatsapp = pick(/support:\s*\{[\s\S]{0,400}?whatsapp:\s*'([^']+)'/);
+    contact.hours = pick(/hoursAr:\s*'([^']+)'/);
+    contact.email = pick(/supportEmail:\s*'([^']+)'/);
+    contact.facebook = pick(/facebook:\s*'([^']+)'/);
+    contact.instagram = pick(/instagram:\s*'([^']+)'/);
+    contact.siteUrl = pick(/siteUrl:\s*'([^']+)'/);
+    contact.source = url;
+    contact.loadedAt = new Date().toISOString();
+  } catch (err) {
+    contact.error = err && err.message ? err.message : String(err);
+  }
+  return contact;
+}
+
+/** إعدادات المنصة اللي بنستخدمها هنا (أرقام الدفع ونطاق الخدمة). */
+export async function loadPlatformSettings(supabase, keys = ['payment_methods', 'service_coverage']) {
+  try {
+    const res = await supabase.from('platform_settings').select('key, value').in('key', keys);
+    if (res.error) return {};
+    const out = {};
+    for (const row of res.data || []) out[row.key] = row.value;
+    return out;
+  } catch {
+    return {};
+  }
 }

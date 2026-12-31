@@ -5,18 +5,20 @@
  */
 
 import { getSupabaseClient } from './supabase.js?v=2';
-import { escapeHtml, formatEGP, formatDate, formatNumber, phoneInfo, showToast } from './app.js?v=2';
+import { escapeHtml, formatEGP, formatDate, formatNumber, phoneInfo, showToast } from './app.js?v=8';
 import {
   ROLE_LABELS,
   VERIFICATION_STATUS,
   CONTRACT_STATUS,
   DOCUMENT_LABELS,
   DOC_REVIEW_LABELS,
+  CRM_CONFIG,
 } from './config.js?v=2';
 import {
   loadAll, loadAudit, loadPatients, loadSetting, saveSetting, logAudit,
   updateNurse, updatePhysio, updateProfile, reviewNurseDoc, reviewPhysioDoc, downloadCsv,
-} from './data.js?v=5';
+  signDocUrl, listBucketFolder, loadPlatformContact, loadPlatformSettings,
+} from './data.js?v=6';
 
 const UNASSIGNED_KEY = '__unassigned__';
 const STATUS_ORDER = { approved: 0, pending: 1, rejected: 2, suspended: 3, none: 4, no_profile: 5 };
@@ -40,7 +42,8 @@ const VIEWS = [
   { key: 'providers', label: 'المقدّمون', icon: '🗺️' },
   { key: 'patients', label: 'المرضى', icon: '🧑‍🤝‍🧑' },
   { key: 'revenue', label: 'الإيرادات', icon: '💰' },
-  { key: 'documents', label: 'المستندات المعلقة', icon: '📄' },
+  { key: 'documents', label: 'المستندات', icon: '📄' },
+  { key: 'contact', label: 'قنوات التواصل', icon: '📞' },
   { key: 'coverage', label: 'الطلبات والتغطية', icon: '📈' },
   { key: 'availability', label: 'التوفر', icon: '🗓️' },
   { key: 'quality', label: 'جودة البيانات', icon: '⚠️' },
@@ -86,13 +89,28 @@ function groupBy(rows, key) {
   return map;
 }
 
+function docKind(path) {
+  const value = String(path || '').toLowerCase();
+  if (/\.(png|jpe?g|webp|gif|bmp|avif)$/.test(value)) return 'image';
+  if (/\.pdf$/.test(value)) return 'pdf';
+  return 'file';
+}
+
+/** أي نوع مستند جديد يكتبه الموقع بيظهر هنا باسمه، مش لازم يكون في القايمة. */
+function docLabelOf(type) {
+  if (!type) return 'مستند';
+  return DOCUMENT_LABELS[type] || String(type).replace(/[_-]+/g, ' ');
+}
+
 function documentSummary(rows) {
   const list = (rows || []).map((doc) => ({
     id: doc.id,
     type: doc.document_type,
-    label: DOCUMENT_LABELS[doc.document_type] || doc.document_type,
+    label: docLabelOf(doc.document_type),
     status: doc.review_status || 'pending',
     createdAt: doc.created_at,
+    path: doc.storage_path || '',
+    kind: docKind(doc.storage_path),
   }));
   return {
     list,
@@ -108,11 +126,21 @@ function buildProviders(data) {
   const physioByUser = new Map(data.physios.map((row) => [row.user_id, row]));
   const nurseDocsById = groupBy(data.nurseDocs, 'nurse_id');
   const physioDocsById = groupBy(data.physioDocs, 'physio_id');
+  const contractsByNurse = groupBy(data.contracts || [], 'nurse_id');
 
   return data.profiles.map((profile) => {
     const isPhysio = profile.role === 'physiotherapist';
     const row = isPhysio ? physioByUser.get(profile.id) : nurseByUser.get(profile.id);
-    const docs = isPhysio ? documentSummary(physioDocsById.get(row?.id)) : documentSummary(nurseDocsById.get(row?.id));
+    const contractRows = isPhysio ? [] : (contractsByNurse.get(row?.id) || []).map((c) => ({
+      id: c.id,
+      document_type: 'contract',
+      review_status: c.status || 'pending',
+      storage_path: c.storage_path,
+      created_at: c.created_at,
+    }));
+    const docs = isPhysio
+      ? documentSummary(physioDocsById.get(row?.id))
+      : documentSummary([...(nurseDocsById.get(row?.id) || []), ...contractRows]);
     const governorate = firstNonEmpty(profile.governorate, row?.governorate);
     const city = firstNonEmpty(profile.city, row?.city);
     const statusKey = row ? (VERIFICATION_STATUS[row.verification_status] ? row.verification_status : 'none') : 'no_profile';
@@ -204,8 +232,8 @@ function roleBadge(provider) {
 function docPills(docs) {
   if (!docs.total) return '<span class="doc-pill no">مفيش مستندات مرفوعة</span>';
   return docs.list.map((doc) => {
-    const meta = DOC_REVIEW_LABELS[doc.status] || { ar: doc.status, cls: '' };
-    return `<span class="doc-pill ${meta.cls}" title="${escapeHtml(doc.label)} — ${escapeHtml(meta.ar)}">${escapeHtml(doc.label)} · ${escapeHtml(meta.ar)}</span>`;
+    const meta = DOC_REVIEW_LABELS[doc.status] || { ar: doc.status || 'غير محدد', cls: '' };
+    return `<button type="button" class="doc-pill doc-open ${meta.cls}" data-doc-path="${escapeHtml(doc.path || '')}" data-doc-label="${escapeHtml(doc.label)}" data-doc-meta="${escapeHtml(`${meta.ar} · ${formatDate(doc.createdAt)}`)}" title="دوس تفتح الملف نفسه">${escapeHtml(doc.label)} · ${escapeHtml(meta.ar)}</button>`;
   }).join('');
 }
 
@@ -256,7 +284,7 @@ function earningsOf(bookings) {
  */
 const PLATFORM_WHATSAPP = '201040371639';
 
-function whatsappHref(provider) {
+function whatsappHref(provider, platformNumber = PLATFORM_WHATSAPP) {
   const service = ROLE_LABELS[provider.role]?.ar || 'خدمة منزلية';
   const governorate = provider.governorate || 'بدون محافظة';
   const where = provider.city ? `${governorate} — ${provider.city}` : governorate;
@@ -266,7 +294,8 @@ function whatsappHref(provider) {
     `المحافظة: ${where}`,
     provider.id ? `كود المقدم: ${provider.id}` : '',
   ].filter(Boolean);
-  return `https://wa.me/${PLATFORM_WHATSAPP}?text=${encodeURIComponent(lines.join('\n'))}`;
+  const digits = String(platformNumber || PLATFORM_WHATSAPP).replace(/\D/g, '') || PLATFORM_WHATSAPP;
+  return `https://wa.me/${digits}?text=${encodeURIComponent(lines.join('\n'))}`;
 }
 
 function renderNameList(state, providers, emptyLabel) {
@@ -278,7 +307,7 @@ function renderNameList(state, providers, emptyLabel) {
           <span class="name-text">${escapeHtml(p.name)}</span>
           <span class="name-marks">${availabilityMark(state, p)}${statusMark(p)}</span>
         </button>
-        ${whatsappHref(p) ? `<a class="wa-btn" href="${escapeHtml(whatsappHref(p))}" target="_blank" rel="noopener" title="فتح واتساب المنصة برسالة جاهزة فيها اسم المقدم والخدمة والمحافظة">واتساب</a>` : ''}
+        <a class="wa-btn" href="${escapeHtml(whatsappHref(p, state.platformContact?.whatsapp))}" target="_blank" rel="noopener" title="فتح واتساب المنصة برسالة جاهزة فيها اسم المقدم والخدمة والمحافظة">واتساب</a>
       </li>`).join('')}
   </ul>`;
 }
@@ -366,6 +395,7 @@ export async function mountProvidersPage(ctx) {
   const actor = { id: ctx.admin?.id, full_name: ctx.profile?.full_name, email: ctx.profile?.email };
   const state = {
     data: null, providers: [], groups: [], audit: [], patients: [], pinned: [], liveStatus: new Map(), detailId: null, revenueFrom: '', revenueTo: '',
+    platformContact: null, platformSettings: {}, docFilter: 'pending', storage: { path: '', entries: [], error: '', loaded: false, loading: false },
     selectedKey: null, section: 'all', query: '', view: 'providers',
     filters: { status: '', city: '', priceMin: '', priceMax: '', expMin: '', activeOnly: false },
   };
@@ -383,7 +413,7 @@ export async function mountProvidersPage(ctx) {
     state.view = view;
     navEl?.querySelectorAll('[data-view]').forEach((item) => item.classList.toggle('active', item.dataset.view === view));
     document.querySelectorAll('[data-only="providers"]').forEach((el) => { el.hidden = view !== 'providers'; });
-    document.querySelectorAll('[data-only="search"]').forEach((el) => { el.hidden = view === 'audit' || view === 'documents' || view === 'coverage' || view === 'availability' || view === 'quality' || view === 'patients'; });
+    document.querySelectorAll('[data-only="search"]').forEach((el) => { el.hidden = view === 'audit' || view === 'documents' || view === 'coverage' || view === 'availability' || view === 'quality' || view === 'patients' || view === 'contact'; });
     render();
   }
 
@@ -485,48 +515,177 @@ export async function mountProvidersPage(ctx) {
     document.getElementById('export-gov')?.addEventListener('click', () => exportProviders(group.providers, group.name));
   }
 
-  function renderDocumentsView() {
+  /* ---------------------- المستندات: عرض الملف نفسه ---------------------- */
+
+  function openDocumentViewer({ path, label, meta }) {
+    const overlay = document.createElement('div');
+    overlay.className = 'crm-modal';
+    overlay.innerHTML = `
+      <div class="crm-modal-card doc-viewer">
+        <div class="flex-gap" style="justify-content:space-between;margin-bottom:10px">
+          <div>
+            <h3 class="crm-card-title" style="margin:0">${escapeHtml(label || 'مستند')}</h3>
+            <div class="text-muted" style="font-size:12px">${escapeHtml(meta || '')}</div>
+          </div>
+          <button type="button" class="btn btn-sm btn-ghost" data-close>✕</button>
+        </div>
+        <div class="doc-viewer-body" id="doc-viewer-body"><div class="crm-loading">بيفتح الملف...</div></div>
+      </div>`;
+    document.body.appendChild(overlay);
+    overlay.querySelectorAll('[data-close]').forEach((btn) => btn.addEventListener('click', () => overlay.remove()));
+    overlay.addEventListener('click', (event) => { if (event.target === overlay) overlay.remove(); });
+
+    const body = overlay.querySelector('#doc-viewer-body');
+    (async () => {
+      try {
+        const url = await signDocUrl(supabase, path);
+        const kind = docKind(path);
+        const fileName = String(path || '').split('/').pop() || 'document';
+        const actions = `<div class="flex-gap" style="margin-bottom:10px">
+          <a class="btn btn-sm btn-primary" href="${escapeHtml(url)}" target="_blank" rel="noopener">فتح في تاب جديد</a>
+          <a class="btn btn-sm btn-outline" href="${escapeHtml(url)}" download="${escapeHtml(fileName)}">تنزيل</a>
+          <span class="text-muted" style="font-size:11.5px">رابط مؤقت لمدة ساعة، والملف مش بيتنسخ ولا بيتشارك</span>
+        </div>`;
+        if (kind === 'image') {
+          body.innerHTML = `${actions}<img class="doc-viewer-img" src="${escapeHtml(url)}" alt="${escapeHtml(label || '')}" />`;
+        } else if (kind === 'pdf') {
+          body.innerHTML = `${actions}<iframe class="doc-viewer-frame" src="${escapeHtml(url)}" title="${escapeHtml(label || '')}"></iframe>`;
+        } else {
+          body.innerHTML = `${actions}<div class="crm-empty">الملف من نوع مش بيتعرض جوه الصفحة — افتحه من الزرار اللي فوق.</div>`;
+        }
+      } catch (err) {
+        body.innerHTML = `<div class="crm-empty text-danger">مقدرتش أفتح الملف: ${escapeHtml(err.message || err)}
+          <div class="text-muted" style="margin-top:8px;font-size:12px">المسار: <span dir="ltr">${escapeHtml(path || '—')}</span></div></div>`;
+      }
+    })();
+  }
+
+  function allDocumentRows() {
     const rows = [];
     for (const provider of state.providers) {
       if (!provider.hasProfile) continue;
-      for (const doc of provider.docs.list) {
-        if (doc.status !== 'pending') continue;
-        rows.push({ provider, doc });
-      }
+      for (const doc of provider.docs.list) rows.push({ provider, doc });
     }
-    rows.sort((a, b) => String(a.doc.createdAt || '').localeCompare(String(b.doc.createdAt || '')));
+    return rows;
+  }
+
+  function folderLabel(name, parentPath) {
+    if (!parentPath) {
+      if (name === 'receipts') return 'إيصالات دفع المرضى';
+      if (name === 'platform_docs') return 'ملفات المنصة الرسمية';
+      const provider = state.providers.find((p) => p.id === name || p.rowId === name || p.userId === name);
+      if (provider) return `${provider.name} — ${provider.governorate || 'بدون محافظة'}`;
+      return name;
+    }
+    if (parentPath === 'receipts') {
+      const booking = state.data.bookings.find((b) => b.id === name);
+      return booking ? `حجز ${booking.visit_date || ''} — ${formatEGP(booking.total_price || booking.price)}` : name;
+    }
+    return name;
+  }
+
+  function storageInner() {
+    const st = state.storage;
+    if (st.loading) return '<div class="crm-loading">بيقرأ ملفات التخزين...</div>';
+    if (st.error) return `<div class="crm-empty text-danger">تعذر قراءة التخزين: ${escapeHtml(st.error)}</div>`;
+    const entries = st.entries || [];
+    if (!entries.length) return '<div class="crm-empty">المجلد فاضي.</div>';
+    const items = entries.map((entry) => {
+      const childPath = st.path ? `${st.path}/${entry.name}` : entry.name;
+      const isFolder = !entry.id && !entry.metadata;
+      if (isFolder) {
+        return `<li class="storage-item"><button type="button" class="storage-open" data-storage-open="${escapeHtml(childPath)}">📁 ${escapeHtml(folderLabel(entry.name, st.path))}</button></li>`;
+      }
+      const size = entry.metadata?.size ? `${Math.max(1, Math.round(Number(entry.metadata.size) / 1024))} ك.ب` : '';
+      const when = entry.created_at ? formatDate(entry.created_at) : (entry.updated_at ? formatDate(entry.updated_at) : '');
+      const kind = docKind(entry.name);
+      const icon = kind === 'image' ? '🖼️' : kind === 'pdf' ? '📄' : '📎';
+      return `<li class="storage-item"><button type="button" class="storage-file" data-doc-path="${escapeHtml(childPath)}" data-doc-label="${escapeHtml(entry.name)}" data-doc-meta="${escapeHtml([size, when].filter(Boolean).join(' · '))}">${icon} ${escapeHtml(entry.name)}<span class="text-muted" style="font-size:11px">${escapeHtml([size, when].filter(Boolean).join(' · '))}</span></button></li>`;
+    }).join('');
+    return `<ul class="storage-list">${items}</ul>`;
+  }
+
+  function storageCard() {
+    const st = state.storage;
+    return `
+      <div class="crm-card mt-16">
+        <div class="flex-gap" style="justify-content:space-between;align-items:flex-start">
+          <div>
+            <h3 class="crm-card-title" style="margin:0">كل الملفات المرفوعة على المنصة</h3>
+            <div class="text-muted" style="font-size:12.5px">مقروءة من التخزين الخاص مباشرة — بتشمل أي ملف اترفع ومهما كان نوعه، حتى لو مالوش صف في جدول المستندات.</div>
+          </div>
+          <div class="flex-gap">
+            ${st.path ? `<button type="button" class="btn btn-sm btn-outline" data-storage-up="${escapeHtml(st.path.includes('/') ? st.path.split('/').slice(0, -1).join('/') : '')}">↖ فوق</button>` : ''}
+            <button type="button" class="btn btn-sm btn-outline" data-storage-up="">🔄 تحديث</button>
+          </div>
+        </div>
+        <div class="text-muted" style="font-size:11.5px;margin:6px 0 10px" dir="ltr">private-docs/${escapeHtml(st.path || '')}</div>
+        <div id="storage-body">${storageInner()}</div>
+      </div>`;
+  }
+
+  async function loadStorage(path) {
+    state.storage = { path, entries: [], error: '', loaded: false, loading: true };
+    const host = document.getElementById('storage-body');
+    if (host) host.innerHTML = storageInner();
+    try {
+      const entries = await listBucketFolder(supabase, path);
+      state.storage = { path, entries, error: '', loaded: true, loading: false };
+    } catch (err) {
+      state.storage = { path, entries: [], error: err.message || String(err), loaded: true, loading: false };
+    }
+    const host2 = document.getElementById('storage-body');
+    if (host2) host2.innerHTML = storageInner();
+  }
+
+  function renderDocumentsView() {
+    const all = allDocumentRows();
+    const pending = all.filter((row) => row.doc.status === 'pending');
+    const filtered = state.docFilter === 'all' ? all : pending;
+    const rows = filtered
+      .slice()
+      .sort((a, b) => String(b.doc.createdAt || '').localeCompare(String(a.doc.createdAt || '')));
 
     viewEl.innerHTML = `
       <div class="crm-card mb-16">
-        <div class="flex-gap" style="justify-content:space-between">
+        <div class="flex-gap" style="justify-content:space-between;align-items:flex-start">
           <div>
-            <h3 class="crm-card-title" style="margin:0">صندوق المستندات المعلقة</h3>
-            <div class="text-muted" style="font-size:13px">${formatNumber(rows.length)} مستند مستني مراجعة في ${formatNumber(new Set(rows.map((r) => r.provider.govKey)).size)} محافظة</div>
+            <h3 class="crm-card-title" style="margin:0">صندوق المستندات</h3>
+            <div class="text-muted" style="font-size:13px">${formatNumber(pending.length)} مستند مستني مراجعة · ${formatNumber(all.length)} مستند إجمالاً في ${formatNumber(new Set(all.map((r) => r.provider.govKey)).size)} محافظة · دوس على اسم المستند يفتح الملف نفسه</div>
           </div>
-          <button type="button" class="btn btn-sm btn-outline" id="export-docs">⬇️ تصدير Excel</button>
+          <div class="flex-gap">
+            <button type="button" class="btn btn-sm ${state.docFilter === 'pending' ? 'btn-primary' : 'btn-outline'}" data-doc-filter="pending">معلقة (${formatNumber(pending.length)})</button>
+            <button type="button" class="btn btn-sm ${state.docFilter === 'all' ? 'btn-primary' : 'btn-outline'}" data-doc-filter="all">الكل (${formatNumber(all.length)})</button>
+            <button type="button" class="btn btn-sm btn-outline" id="export-docs">⬇️ تصدير Excel</button>
+          </div>
         </div>
       </div>
       <div class="crm-card">
         <div class="crm-table-wrap">
           <table class="crm-table">
-            <thead><tr><th>المقدم</th><th>المحافظة</th><th>النوع</th><th>المستند</th><th>مرفوع</th><th>قرار</th></tr></thead>
+            <thead><tr><th>المقدم</th><th>المحافظة</th><th>المستند</th><th>النوع</th><th>مرفوع</th><th>الحالة</th><th>قرار</th></tr></thead>
             <tbody>
-              ${rows.length ? rows.map(({ provider, doc }) => `
+              ${rows.length ? rows.map(({ provider, doc }) => {
+                const review = DOC_REVIEW_LABELS[doc.status] || { ar: doc.status || 'غير محدد', cls: '' };
+                return `
                 <tr>
-                  <td>${escapeHtml(provider.name)}<div class="text-muted" style="font-size:11px">${escapeHtml(ROLE_LABELS[provider.role]?.short || provider.role)}</div></td>
+                  <td><button type="button" class="link-name" data-open="${escapeHtml(provider.id)}">${escapeHtml(provider.name)}</button><div class="text-muted" style="font-size:11px">${escapeHtml(ROLE_LABELS[provider.role]?.short || provider.role)}</div></td>
                   <td>${escapeHtml(provider.governorate || '—')}</td>
+                  <td><button type="button" class="doc-open-btn" data-doc-path="${escapeHtml(doc.path || '')}" data-doc-label="${escapeHtml(`${provider.name} — ${doc.label}`)}" data-doc-meta="${escapeHtml(`${review.ar} · ${formatDate(doc.createdAt)}`)}">${doc.kind === 'image' ? '🖼️' : doc.kind === 'pdf' ? '📄' : '📎'} ${escapeHtml(doc.label)}</button></td>
                   <td>${provider.role === 'physiotherapist' ? 'علاج طبيعي' : 'تمريض'}</td>
-                  <td>${escapeHtml(doc.label)}</td>
                   <td>${escapeHtml(formatDate(doc.createdAt))}</td>
-                  <td>
+                  <td><span class="doc-pill ${review.cls}">${escapeHtml(review.ar)}</span></td>
+                  <td>${doc.status === 'pending' ? `
                     <button class="btn btn-sm btn-primary" data-doc-approve="${escapeHtml(doc.id)}" data-doc-kind="${provider.role === 'physiotherapist' ? 'physio' : 'nurse'}" data-doc-provider="${escapeHtml(provider.id)}">اعتماد</button>
-                    <button class="btn btn-sm btn-outline" data-doc-reject="${escapeHtml(doc.id)}" data-doc-kind="${provider.role === 'physiotherapist' ? 'physio' : 'nurse'}" data-doc-provider="${escapeHtml(provider.id)}">رفض</button>
+                    <button class="btn btn-sm btn-outline" data-doc-reject="${escapeHtml(doc.id)}" data-doc-kind="${provider.role === 'physiotherapist' ? 'physio' : 'nurse'}" data-doc-provider="${escapeHtml(provider.id)}">رفض</button>` : '<span class="text-muted">—</span>'}
                   </td>
-                </tr>`).join('') : '<tr><td colspan="6" style="text-align:center;padding:26px" class="text-muted">مفيش مستندات معلقة.</td></tr>'}
+                </tr>`;
+              }).join('') : '<tr><td colspan="7" style="text-align:center;padding:26px" class="text-muted">مفيش مستندات في الفلتر ده.</td></tr>'}
             </tbody>
           </table>
         </div>
-      </div>`;
+      </div>
+      ${storageCard()}`;
 
     const doReview = async (docId, kind, providerId, status, reason) => {
       const provider = state.providers.find((p) => p.id === providerId);
@@ -547,17 +706,104 @@ export async function mountProvidersPage(ctx) {
       }
     };
 
+    viewEl.querySelectorAll('[data-doc-filter]').forEach((btn) => btn.addEventListener('click', () => {
+      state.docFilter = btn.dataset.docFilter === 'all' ? 'all' : 'pending';
+      render();
+    }));
     viewEl.querySelectorAll('[data-doc-approve]').forEach((btn) => btn.addEventListener('click', () => doReview(btn.dataset.docApprove, btn.dataset.docKind, btn.dataset.docProvider, 'approved')));
     viewEl.querySelectorAll('[data-doc-reject]').forEach((btn) => btn.addEventListener('click', () => {
       const reason = window.prompt('سبب الرفض؟', '') || '';
       doReview(btn.dataset.docReject, btn.dataset.docKind, btn.dataset.docProvider, 'rejected', reason);
     }));
     document.getElementById('export-docs')?.addEventListener('click', () => {
-      downloadCsv('reaya-pending-documents.csv', rows.map(({ provider, doc }) => ({
+      downloadCsv('reaya-documents.csv', rows.map(({ provider, doc }) => ({
         'المقدم': provider.name, 'الدور': provider.role === 'physiotherapist' ? 'علاج طبيعي' : 'تمريض',
         'المحافظة': provider.governorate || '', 'المدينة': provider.city || '', 'المستند': doc.label,
-        'الحالة': 'قيد المراجعة', 'تاريخ الرفع': doc.createdAt || '',
+        'النوع': doc.kind, 'الحالة': (DOC_REVIEW_LABELS[doc.status] || {}).ar || doc.status || '',
+        'تاريخ الرفع': doc.createdAt || '', 'مسار الملف': doc.path || '',
       })));
+    });
+
+    if (!state.storage.loaded && !state.storage.loading) loadStorage(state.storage.path || '');
+  }
+
+  /* ---------------------- قنوات التواصل الحقيقية ---------------------- */
+
+  function renderContactView() {
+    const contact = state.platformContact || {};
+    const payments = state.platformSettings?.payment_methods || {};
+    const coverage = state.platformSettings?.service_coverage || {};
+    const waDigits = String(contact.whatsapp || PLATFORM_WHATSAPP).replace(/\D/g, '');
+    const phone = contact.phone || (waDigits ? `+${waDigits}` : '');
+    const vodafone = payments.vodafone_cash || {};
+    const instapay = payments.instapay || {};
+    const govs = Array.isArray(coverage.activeGovernorates) ? coverage.activeGovernorates : [];
+    const loadedAt = contact.loadedAt ? new Date(contact.loadedAt).toLocaleString('ar-EG-u-nu-latn', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : '—';
+
+    const line = (label, value, action) => `
+      <div class="provider-line"><span class="k">${escapeHtml(label)}</span>
+        <span class="v">${value ? (action || escapeHtml(value)) : '<span class="text-muted">غير متاح</span>'}</span></div>`;
+
+    viewEl.innerHTML = `
+      <div class="crm-card mb-16">
+        <div class="flex-gap" style="justify-content:space-between;align-items:flex-start">
+          <div>
+            <h3 class="crm-card-title" style="margin:0">قنوات التواصل</h3>
+            <div class="text-muted" style="font-size:13px">القيم دي بتتقرأ من إعدادات المنصة نفسها (docs/js/config.js) في كل تحميل — أي تغيير هناك بيظهر هنا، مفيش نسخة ثابتة في الـCRM.</div>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline" id="refresh-contact">🔄 اقرأ من المنصة تاني</button>
+        </div>
+        ${contact.error ? `<div class="crm-empty text-danger" style="margin-top:10px">مقدرتش أقرأ إعدادات المنصة: ${escapeHtml(contact.error)} — القيم اللي تحت آخر قيمة معروفة.</div>` : ''}
+      </div>
+
+      <div class="crm-grid crm-grid-2">
+        <div class="crm-card">
+          <h3 class="crm-card-title">خدمة العملاء</h3>
+          <div class="provider-lines">
+            ${line('واتساب المنصة', waDigits, `<a href="https://wa.me/${escapeHtml(waDigits)}" target="_blank" rel="noopener" dir="ltr">${escapeHtml(waDigits)}</a>`)}
+            ${line('رقم الاتصال', phone, `<a href="tel:${escapeHtml(phone)}" dir="ltr">${escapeHtml(phone)}</a>`)}
+            ${line('إيميل الدعم', contact.email, `<a href="mailto:${escapeHtml(contact.email)}" dir="ltr">${escapeHtml(contact.email)}</a>`)}
+            ${line('ساعات العمل', contact.hours)}
+            ${line('الموقع', contact.siteUrl, contact.siteUrl ? `<a href="${escapeHtml(contact.siteUrl)}" target="_blank" rel="noopener" dir="ltr">فتح الموقع</a>` : '')}
+          </div>
+        </div>
+        <div class="crm-card">
+          <h3 class="crm-card-title">أرقام الدفع الرسمية</h3>
+          <div class="provider-lines">
+            ${line('فودافون كاش', vodafone.phone || vodafone.number || '', `<span dir="ltr">${escapeHtml(vodafone.phone || vodafone.number || '')}</span> <span class="text-muted" style="font-size:11px">${vodafone.enabled ? 'مفعّل' : 'موقوف'}</span>`)}
+            ${line('إنستاباي', instapay.handle || '', `<span dir="ltr">${escapeHtml(instapay.handle || '')}</span> <span class="text-muted" style="font-size:11px">${instapay.enabled ? 'مفعّل' : 'موقوف'}</span>`)}
+            ${line('اسم المستفيد', vodafone.name || instapay.name || '')}
+          </div>
+          <div class="text-muted" style="font-size:11.5px;margin-top:8px">مقروءة من إعدادات المنصة (platform_settings → payment_methods)، مش مكتوبة هنا.</div>
+        </div>
+      </div>
+
+      <div class="crm-grid crm-grid-2 mt-16">
+        <div class="crm-card">
+          <h3 class="crm-card-title">حسابات المنصة</h3>
+          <div class="provider-lines">
+            ${line('فيسبوك', contact.facebook, contact.facebook ? `<a href="${escapeHtml(contact.facebook)}" target="_blank" rel="noopener">فتح الصفحة</a>` : '')}
+            ${line('إنستجرام', contact.instagram, contact.instagram ? `<a href="${escapeHtml(contact.instagram)}" target="_blank" rel="noopener">فتح الحساب</a>` : '')}
+          </div>
+        </div>
+        <div class="crm-card">
+          <h3 class="crm-card-title">نطاق الخدمة المعلن على المنصة</h3>
+          ${govs.length
+            ? `<div class="doc-pills">${govs.map((g) => `<span class="doc-pill ok">${escapeHtml(g)}</span>`).join('')}</div>`
+            : '<div class="crm-empty">مفيش نطاق خدمة متسجل في إعدادات المنصة.</div>'}
+          ${coverage.noticeTextAr ? `<p class="text-muted" style="font-size:12.5px;margin:10px 0 0">${escapeHtml(coverage.noticeTextAr)}</p>` : ''}
+        </div>
+      </div>
+
+      <div class="crm-card mt-16">
+        <div class="text-muted" style="font-size:12px">المصدر: <span dir="ltr">${escapeHtml(contact.source || `${CRM_CONFIG.platformUrl}js/config.js`)}</span> · اتقرأ ${escapeHtml(loadedAt)}</div>
+      </div>`;
+
+    document.getElementById('refresh-contact')?.addEventListener('click', async () => {
+      showToast('بيقرأ إعدادات المنصة...', 'info');
+      state.platformContact = await loadPlatformContact(CRM_CONFIG.platformUrl);
+      state.platformSettings = await loadPlatformSettings(supabase);
+      render();
     });
   }
 
@@ -666,7 +912,7 @@ export async function mountProvidersPage(ctx) {
     const bookings = providerBookings(state, provider).sort((a, b) => String(b.visit_date || '').localeCompare(String(a.visit_date || '')));
     const money = earningsOf(bookings);
     const live = availabilityOf(state, provider);
-    const wa = whatsappHref(provider);
+    const wa = whatsappHref(provider, state.platformContact?.whatsapp);
     const availabilityRows = state.data.availability.filter((row) => row.nurse_id === provider.rowId);
 
     viewEl.innerHTML = `
@@ -1255,6 +1501,7 @@ export async function mountProvidersPage(ctx) {
     else if (state.view === 'revenue') renderRevenueView();
     else if (state.view === 'detail') renderDetailView();
     else if (state.view === 'documents') renderDocumentsView();
+    else if (state.view === 'contact') renderContactView();
     else if (state.view === 'coverage') renderCoverageView();
     else if (state.view === 'availability') renderAvailabilityView();
     else if (state.view === 'quality') renderQualityView();
@@ -1271,6 +1518,8 @@ export async function mountProvidersPage(ctx) {
       state.providers = buildProviders(state.data);
       state.groups = groupProviders(state.providers);
       try { state.audit = await loadAudit(supabase); } catch { state.audit = []; }
+      try { state.platformContact = await loadPlatformContact(CRM_CONFIG.platformUrl); } catch { state.platformContact = null; }
+      try { state.platformSettings = await loadPlatformSettings(supabase); } catch { state.platformSettings = {}; }
 
       const hashKey = readHash();
       state.selectedKey = state.groups.some((g) => g.key === hashKey)
@@ -1317,7 +1566,17 @@ export async function mountProvidersPage(ctx) {
     if (patientBtn) {
       const patient = state.patients.find((p) => p.id === patientBtn.dataset.openPatient);
       if (patient) openPatient(patient);
+      return;
     }
+    const docBtn = event.target.closest('[data-doc-path]');
+    if (docBtn) {
+      openDocumentViewer({ path: docBtn.dataset.docPath, label: docBtn.dataset.docLabel, meta: docBtn.dataset.docMeta });
+      return;
+    }
+    const storageOpen = event.target.closest('[data-storage-open]');
+    if (storageOpen) { loadStorage(storageOpen.dataset.storageOpen || ''); return; }
+    const storageUp = event.target.closest('[data-storage-up]');
+    if (storageUp) { loadStorage(storageUp.dataset.storageUp || ''); return; }
   });
 
   document.getElementById('btn-refresh')?.addEventListener('click', reload);
