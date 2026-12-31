@@ -9,6 +9,7 @@ export const NAV_ITEMS = [
   { key: 'physio', label: 'العلاج الطبيعي', icon: '🦵' },
   { key: 'providers', label: 'كل المقدّمين بالمحافظة', icon: '🗺️' },
   { key: 'patients', label: 'المرضى', icon: '🧑‍🤝‍🧑' },
+  { key: 'revenue', label: 'الإيرادات', icon: '💰' },
   { key: 'documents', label: 'المستندات المعلقة', icon: '📄' },
   { key: 'coverage', label: 'الطلبات والتغطية', icon: '📈' },
   { key: 'availability', label: 'التوفر', icon: '🗓️' },

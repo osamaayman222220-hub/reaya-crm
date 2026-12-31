@@ -4,7 +4,7 @@
 
 import { isSupabaseConfigured } from './supabase.js?v=2';
 import { getAdminProfile, goToLogin, signOut } from './auth.js?v=2';
-import { renderNavigation } from './navigation.js?v=2';
+import { renderNavigation } from './navigation.js?v=6';
 import { CRM_CONFIG } from './config.js?v=2';
 
 export function escapeHtml(value) {
