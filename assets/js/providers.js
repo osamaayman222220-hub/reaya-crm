@@ -16,7 +16,7 @@ import {
 import {
   loadAll, loadAudit, loadPatients, loadSetting, saveSetting, logAudit,
   updateNurse, updatePhysio, updateProfile, reviewNurseDoc, reviewPhysioDoc, downloadCsv,
-} from './data.js?v=2';
+} from './data.js?v=3';
 
 const UNASSIGNED_KEY = '__unassigned__';
 const STATUS_ORDER = { approved: 0, pending: 1, rejected: 2, suspended: 3, none: 4, no_profile: 5 };
