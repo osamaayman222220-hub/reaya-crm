@@ -58,3 +58,4 @@ code {
 .text-danger { color: var(--danger); }
 .text-warning { color: var(--warning); }
 .hidden { display: none !important; }
+[hidden] { display: none !important; }

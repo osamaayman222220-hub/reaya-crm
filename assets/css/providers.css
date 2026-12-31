@@ -188,3 +188,30 @@
   .provider-grid { grid-template-columns: 1fr; }
   .gov-head h3 { font-size: 17px; }
 }
+
+/* --- Top search -------------------------------------------------------- */
+.top-search { border-inline-start: 4px solid var(--primary); padding: 14px 18px; }
+
+.top-search-row { display: flex; align-items: center; gap: 10px; }
+.top-search-icon { font-size: 18px; opacity: 0.65; }
+.top-search .crm-input { flex: 1; padding: 11px 14px; font-size: 14px; }
+
+/* --- Gender badge ------------------------------------------------------ */
+.gender-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  margin-top: 4px;
+}
+.gender-badge.gender-male { background: #e0f2fe; color: #075985; }
+.gender-badge.gender-female { background: #fce7f3; color: #9d174d; }
+
+/* --- Search results ---------------------------------------------------- */
+.search-group { margin-bottom: 22px; }
+.search-group-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.search-group-head h3 { font-size: 16px; font-weight: 800; }
+
+/* --- Sections inside a governorate ------------------------------------- */
+.service-tabs { flex-wrap: wrap; }
