@@ -16,7 +16,7 @@ import {
 import {
   loadAll, loadAudit, loadPatients, loadSetting, saveSetting, logAudit,
   updateNurse, updatePhysio, updateProfile, reviewNurseDoc, reviewPhysioDoc, downloadCsv,
-} from './data.js?v=3';
+} from './data.js?v=4';
 
 const UNASSIGNED_KEY = '__unassigned__';
 const STATUS_ORDER = { approved: 0, pending: 1, rejected: 2, suspended: 3, none: 4, no_profile: 5 };
@@ -45,6 +45,8 @@ const VIEWS = [
   { key: 'quality', label: 'جودة البيانات', icon: '⚠️' },
   { key: 'audit', label: 'سجل التغييرات', icon: '🧾' },
 ];
+
+const DEFAULT_PINNED = ['الغربية', 'الفيوم', 'الدقهلية', 'بني سويف', 'البحيرة'];
 
 const CANONICAL_GOVERNORATES = [
   'القاهرة', 'الجيزة', 'الإسكندرية', 'الدقهلية', 'الشرقية', 'الغربية', 'المنوفية', 'القليوبية',
@@ -346,6 +348,7 @@ export async function mountProvidersPage(ctx) {
         </button>`).join('') : '<div class="crm-empty">مفيش مقدمي خدمة مسجلين.</div>';
       chipsEl.querySelectorAll('.gov-chip').forEach((chip) => chip.addEventListener('click', () => {
         state.selectedKey = chip.dataset.gov;
+        state.emptyGovName = null;
         state.section = 'all';
         setHashKey(state.selectedKey);
         render();
@@ -353,7 +356,12 @@ export async function mountProvidersPage(ctx) {
     }
 
     const group = groups.find((g) => g.key === state.selectedKey);
-    if (!group) { if (viewEl) viewEl.innerHTML = '<div class="crm-card"><div class="crm-empty">اختار محافظة.</div></div>'; return; }
+    if (!group) {
+      if (viewEl) viewEl.innerHTML = state.emptyGovName
+        ? `<div class="crm-card"><div class="crm-empty"><strong>${escapeHtml(state.emptyGovName)}</strong> — مفيش مقدمي خدمة مسجلين في المحافظة دي لسه (0).</div></div>`
+        : '<div class="crm-card"><div class="crm-empty">اختار محافظة.</div></div>';
+      return;
+    }
 
     const list = group.providers.filter((p) => (state.section === 'all' || sectionOf(p) === state.section) && providerMatches(p));
     const duplicates = duplicatePhones(group.providers);
@@ -920,6 +928,7 @@ export async function mountProvidersPage(ctx) {
       </div>`;
     host.querySelectorAll('[data-pin]').forEach((btn) => btn.addEventListener('click', () => {
       const group = state.groups.find((g) => govKey(g.name) === govKey(btn.dataset.pin));
+      state.emptyGovName = group ? null : btn.dataset.pin;
       if (group) { state.selectedKey = group.key; setHashKey(group.key); }
       setView('providers');
     }));
@@ -981,7 +990,7 @@ export async function mountProvidersPage(ctx) {
     try {
       state.data = await loadAll(supabase);
       try { state.patients = await loadPatients(supabase); } catch { state.patients = []; }
-      try { state.pinned = (await loadSetting(supabase, 'pinned_governorates', [])) || []; } catch { state.pinned = []; }
+      try { state.pinned = (await loadSetting(supabase, 'pinned_governorates', DEFAULT_PINNED)) || DEFAULT_PINNED; } catch { state.pinned = DEFAULT_PINNED; }
       state.providers = buildProviders(state.data);
       state.groups = groupProviders(state.providers);
       try { state.audit = await loadAudit(supabase); } catch { state.audit = []; }

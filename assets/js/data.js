@@ -31,7 +31,7 @@ export async function loadAll(supabase) {
         .in('role', ['nurse', 'physiotherapist'])
         .order('created_at', { ascending: true }),
       selectWithGender(supabase, TABLES.nurses,
-        'id, user_id, governorate, city, specialization, verification_status, verified, is_active, contract_status, visit_price, experience_years, license_number, qualifications, rejection_reason, archived_at, updated_at, gender'),
+        'id, user_id, governorate, city, specialization, verification_status, verified, is_active, contract_status, visit_price, experience_years, license_number, qualifications, rejection_reason, archived_at, gender'),
       selectWithGender(supabase, TABLES.physios,
         'id, user_id, governorate, city, specialization, verification_status, verified, is_active, accepting_bookings, contract_status, session_price, experience_years, license_number, qualifications, rejection_reason, archived_at, updated_at, gender'),
       supabase.from(TABLES.nurseDocs).select('id, nurse_id, document_type, review_status, storage_path, created_at, rejection_reason'),
